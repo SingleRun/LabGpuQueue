@@ -11,6 +11,7 @@ if sys.argv[1] == "realtime":
     print("FINISHED_AFTER_CLOSE", flush=True)
     sys.exit(0)
 if sys.argv[1] == "fail":
+    print("BACKGROUND_FAILURE_错误", file=sys.stderr, flush=True)
     sys.exit(7)
 if sys.argv[1] == "tree":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(90)"])

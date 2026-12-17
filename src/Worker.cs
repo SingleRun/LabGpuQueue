@@ -45,7 +45,7 @@ namespace LabQueue
                    n.StartsWith("CONDA_") || n.StartsWith("CUDA_PATH") || n=="CUDA_HOME" ||
                    n=="OMP_NUM_THREADS" || n=="MKL_NUM_THREADS";
         }
-        public static Reply Submit(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify=null)
+        public static Reply Submit(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify=null,bool showTerminal=true)
         {
             if(cmd==null || cmd.Length==0) throw new Problem("invalid","请在 -- 后填写实验命令。");
             if(String.IsNullOrWhiteSpace(name) || name.Trim().Length>80) throw new Problem("invalid","任务名应为 1 至 80 字。");
@@ -67,7 +67,7 @@ namespace LabQueue
             var spec=new Spec {file=file,cwd=cwd,args=cmd.Skip(1).ToArray(),env=env};
             if(spec.args.Sum(a=>Native.Quote(a).Length+1)+file.Length>32000)
                 throw new Problem("too_large","命令行过长。请使用配置文件。");
-            return Wire.Call(new Request {op="submit",name=name.Trim(),payload=Common.Seal(spec),minutes=minutes,notify=notify});
+            return Wire.Call(new Request {op="submit",name=name.Trim(),payload=Common.Seal(spec),showTerminal=showTerminal,minutes=minutes,notify=notify});
         }
     }
 

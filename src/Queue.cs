@@ -13,6 +13,7 @@ namespace LabQueue
         public string kind="command", readyUntil, instance, program, yieldTo;
         public int session, minutes;
         public bool useDefaultManualLimit;
+        public bool showTerminal=true;
         public MailSelection notify;
         public string mailKey;
         public MailTicket turnMail,endMail;
@@ -30,6 +31,7 @@ namespace LabQueue
             return new TaskInfo {id=id,user=user,name=name,status=status,submittedAt=submittedAt,startedAt=startedAt,
                 endedAt=endedAt,reason=reason,mine=sid==c.Sid,exitCode=exitCode,pid=pid,
                 kind=kind,readyUntil=readyUntil,program=program,terminalPid=sid==c.Sid?terminalPid:null,
+                showTerminal=sid==c.Sid && !Manual?(bool?)showTerminal:null,
                 claimActivity=sid==c.Sid && claim!=null?claim.Current:null,
                 notify=sid==c.Sid?notify:null,
                 readyDelivery=sid==c.Sid && turnMail!=null?turnMail.state:null,
@@ -241,7 +243,7 @@ namespace LabQueue
             int mins=req.minutes;
             if(config.maxMinutes>0 && (mins==0 || mins>config.maxMinutes)) mins=config.maxMinutes;
             entry=new Record {id=Guid.NewGuid().ToString("N").Substring(0,16),name=name,sid=caller.Sid,user=caller.Name,
-                kind=manual?"manual":"command",session=caller.Session,payload=req.payload,status="queued",submittedAt=Common.Now(),minutes=mins};
+                kind=manual?"manual":"command",session=caller.Session,showTerminal=req.showTerminal,payload=req.payload,status="queued",submittedAt=Common.Now(),minutes=mins};
             var error=mail.Bind(caller.Sid,entry,req.notify);
             if(error!=null)return error;
             state.jobs.Add(entry);

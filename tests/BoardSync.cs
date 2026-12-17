@@ -192,7 +192,11 @@ namespace LabQueue
                     "claim view requires a verified GPU candidate");
                 await TextButton(".modes button",manual?"自行启动":"自动执行命令");
                 await Fill("name",manual?"手动提交测试":"命令提交测试");
-                if(!manual)await Fill("command","whoami.exe");
+                if(!manual){
+                    await Fill("command","whoami.exe");
+                    Check(await Js("document.querySelector('[name=showTerminal]').checked")=="true","command output window defaults on");
+                    await Click("[name=showTerminal]");
+                }else Check(await Js("!document.querySelector('[name=showTerminal]')")=="true","manual tasks omit the output window option");
                 await Click("[name=notify-finish]");
                 Check(await Js(@"['success','failure','timeout'].every(k=>document.querySelector('[name=notify-'+k+']').checked)
                     && !document.querySelector('[name=notify-cancelled]').checked && !document.querySelector('[name=notify-ready]').checked")=="true",
@@ -208,6 +212,7 @@ namespace LabQueue
                 await Click("dialog [type=submit]");
                 await WaitFor("[data-status=queued]");
                 var job=Cli("status").tasks.Single(t=>t.Waiting);
+                Check(manual?job.showTerminal==null:job.showTerminal==false,"desktop window preference reaches the queue for "+job.kind);
                 Check(job.mine && job.kind==(manual?"manual":"command"),"submit "+job.kind+" from React to the same queue");
                 Check(job.notify.ready && job.notify.cancelled==manual && !job.notify.failure && !job.notify.success && !job.notify.timeout,
                     "CLI matches the individual reminder choices submitted from React");

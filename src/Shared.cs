@@ -26,6 +26,7 @@ namespace LabQueue
         public string id, name, user, status, submittedAt, startedAt, endedAt, reason;
         public string kind="command", readyUntil, program;
         public int? terminalPid;
+        public bool? showTerminal;
         public ClaimActivity claimActivity;
         public MailSelection notify;
         public string readyDelivery,finishDelivery;
@@ -86,6 +87,7 @@ namespace LabQueue
     {
         public string op, id, name, payload, kind, instance;
         public int minutes, pid, year;
+        public bool showTerminal=true;
         public bool includeUsage,activeOnly,calendarView,includeTrend;
         public bool mailDetails;
         public string client,clientVersion,target,due;

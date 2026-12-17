@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param([switch]$Tests,[switch]$Package,[switch]$InitializePublisher,[switch]$DesktopCompatible,
-    [string]$ReleaseNotes='计算、混合和图形进程均须采满 60 秒，单进程 GPU 均值达到管理员设定的阈值（默认 10%）后才列为疑似队列外计算，并允许本人认领。认领生效后，若最近 60 秒的单核 CPU、GPU 和读写均值分别低于 5%、5% 和 100 KB/s，自动释放名额，保留外部程序。详情和 MCP 可查看本人的检测进度。需完整更新调度服务和客户端。')
+    [string]$ReleaseNotes='自动执行命令时可选择是否显示 CMD 输出窗口，默认显示。后台运行仍保留个人日志。CLI 支持 --no-terminal，MCP 支持 showTerminal。需完整更新调度服务和客户端。')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

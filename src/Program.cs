@@ -63,6 +63,7 @@ namespace LabQueue
   gpuq probe [--seconds 60] [--threshold 10] [--csv 文件.csv]   独立只读 GPU 采样，可导出整卡数据
   gpuq --demo serve                          启动个人体验调度器，禁用 CUDA
 选项  --cwd 目录   --minutes 运行分钟数   --env 变量名[=值]（可重复）
+      --no-terminal  自动执行时不打开输出窗口，仍保存日志
       --notify-ready 轮到时发邮件   --notify-finish 默认提醒成功、失败和超时
       --finish-events succeeded,failed,timed_out,cancelled 自选结束事件，逗号分隔
       邮件仅发往本人已验证的邮箱。新建认领也可指定提醒，绑定已有任务沿用原设置。
@@ -284,10 +285,11 @@ namespace LabQueue
                             return Print(Wire.Call(new Request{op="submit",kind="manual",name=name,minutes=mins,notify=notify}));
                         }
                         int limit=op=="run"?Number(a,"--timeout",0,31536000):0;
+                        bool showTerminal=!a.Remove("--no-terminal");
                         var extras=new List<string>();
                         while(a.Contains("--env")) extras.Add(Pop(a,"--env"));
                         Empty(a);
-                        var r=Submitter.Submit(name,cwd,command,mins,extras,notify);
+                        var r=Submitter.Submit(name,cwd,command,mins,extras,notify,showTerminal);
                         if(!r.ok || op=="submit") return Print(r);
                         if(!json) PrintTask(r.task);
                         return Wait(r.task.id,limit);

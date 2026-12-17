@@ -137,6 +137,8 @@ with Session() as c:
     c.tool("gpu_submit", "invalid", name="x", kind="command", command="echo nope", cwd=str(work))
     c.tool("gpu_submit", "invalid", name="x", kind="command", command=["a"], cwd="relative")
     c.tool("gpu_submit", "invalid", name="x", kind="manual", command=["x"])
+    c.tool("gpu_submit", "invalid", name="x", kind="manual", showTerminal=False)
+    c.tool("gpu_submit", "invalid", name="x", kind="command", showTerminal="false", cwd=str(work), command=["x"])
     c.tool("gpu_get", "invalid", id="../queue.json")
     c.tool("gpu_wait", "invalid", id="0"*16, seconds=31)
     c.tool("gpu_status", "invalid", user="someone")
@@ -179,9 +181,10 @@ with Session() as c:
           and c.tool("gpu_usage")["usage"]["days"][-1]["queueSeconds"] > 0, "manual release and personal usage")
     cli("pause")
     cmd = [sys.executable, str(work / "实验 fixture.py"), "echo", "两个 参数"]
-    submitted = c.tool("gpu_submit", name="MCP 实验", kind="command", cwd=str(work), command=cmd, minutes=2,
+    submitted = c.tool("gpu_submit", name="MCP 实验", kind="command", cwd=str(work), command=cmd, minutes=2, showTerminal=False,
                        finishEvents=["succeeded", "cancelled"], notifyOnReady=True)["task"]
     jid = submitted["id"]
+    check(submitted["showTerminal"] is False, "MCP accepts a windowless command")
     check(submitted["notify"]["cancelled"] and not submitted["notify"]["failure"], "custom finish selection on command tasks")
     c.send("tools/call", {"name": "gpu_wait", "arguments": {"id": jid, "seconds": 30}}, "disconnect")
     c.rpc("ping")
@@ -192,6 +195,7 @@ with Session() as c:
     cli("resume")
     result = c.tool("gpu_wait", id=jid, until="finished", seconds=12)
     log = c.tool("gpu_logs", id=jid, lines=10)["log"]
+    check(result["task"].get("terminalPid") is None and result["task"]["showTerminal"] is False, "MCP background command creates no viewer")
     check(result["finished"] and result["task"]["exitCode"] == 0 and "两个 参数" in log and " / -1" in log,
           "queued argv, Unicode logs, CPU-only worker and terminal state")
     for _ in range(35):
@@ -201,6 +205,15 @@ with Session() as c:
         time.sleep(.1)
     check(receipt["readyDelivery"] == receipt["finishDelivery"] == "simulated",
           "background worker sends both notifications after the submitting agent disconnects")
+    for show in (False, True):
+        job = c.tool("gpu_submit", name="窗口选择", kind="command", cwd=str(work),
+                     command=cmd[:2]+["fail"], showTerminal=show)["task"]
+        done = c.tool("gpu_wait", id=job["id"], until="finished", seconds=12)["task"]
+        history = c.tool("gpu_status", recent=1)["tasks"][0]
+        check(history["id"] == done["id"] and history["showTerminal"] is show and
+              bool(done.get("terminalPid")) == show and done["exitCode"] == 7 and
+              "BACKGROUND_FAILURE_错误" in c.tool("gpu_logs", id=history["id"])["log"],
+              f"MCP showTerminal={show} controls viewer and retains failure stderr in history")
     cli("pause")
     jid = c.tool("gpu_submit", name="待取消", kind="manual")["task"]["id"]
     cancelled = c.tool("gpu_cancel", id=jid, confirm=True)

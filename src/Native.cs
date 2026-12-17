@@ -302,7 +302,8 @@ namespace LabQueue
                                                uint flags,IntPtr env,string cwd,ref Startup startup,out ProcessInfo result);
 
         IntPtr job,process;
-        public int Pid, TerminalPid;
+        public int Pid;
+        public int? TerminalPid;
         public bool Exited { get { return WaitForSingleObject(process,0)==0; } }
         public int ExitCode { get { int code; if(!GetExitCodeProcess(process,out code)) throw new Win32Exception(); return code; } }
         public System.Collections.Generic.HashSet<int> Members()
@@ -384,20 +385,23 @@ namespace LabQueue
                     throw error;
                 }
 
-                // The reader is a sibling outside the experiment job. Closing its console
-                // cannot signal the worker, and waiting for a key never holds the GPU.
-                var view=new ProcessInfo();
-                var viewer=new Startup { size=Marshal.SizeOf(typeof(Startup)), desktop=start.desktop,
-                    title=Common.ProductName+" · 实验输出 · "+r.id, flags=1, show=5 };
-                if(Common.TestId!="" && Environment.GetEnvironmentVariable("GPUQ_TEST_SHOW_CONSOLE")!="1") viewer.show=0;
-                var viewArgs=new StringBuilder(Native.Quote(Common.Exe)+(Common.Demo?" --demo":"")+" terminal "+r.id);
-                const uint consoleFlags=0x10|0x400; // CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT
-                ok=Common.Demo
-                    ? CreateProcess(Common.Exe,viewArgs,IntPtr.Zero,IntPtr.Zero,false,consoleFlags,env,Common.AppDir,ref viewer,out view)
-                    : CreateProcessAsUser(token,Common.Exe,viewArgs,IntPtr.Zero,IntPtr.Zero,false,consoleFlags,env,Common.AppDir,ref viewer,out view);
-                if(!ok) throw new Win32Exception();
-                TerminalPid=view.pid;
-                Native.CloseHandle(view.thread); Native.CloseHandle(view.process);
+                if(r.showTerminal)
+                {
+                    // The reader is a sibling outside the experiment job. Closing its console
+                    // cannot signal the worker, and waiting for a key never holds the GPU.
+                    var view=new ProcessInfo();
+                    var viewer=new Startup { size=Marshal.SizeOf(typeof(Startup)), desktop=start.desktop,
+                        title=Common.ProductName+" · 实验输出 · "+r.id, flags=1, show=5 };
+                    if(Common.TestId!="" && Environment.GetEnvironmentVariable("GPUQ_TEST_SHOW_CONSOLE")!="1") viewer.show=0;
+                    var viewArgs=new StringBuilder(Native.Quote(Common.Exe)+(Common.Demo?" --demo":"")+" terminal "+r.id);
+                    const uint consoleFlags=0x10|0x400; // CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT
+                    ok=Common.Demo
+                        ? CreateProcess(Common.Exe,viewArgs,IntPtr.Zero,IntPtr.Zero,false,consoleFlags,env,Common.AppDir,ref viewer,out view)
+                        : CreateProcessAsUser(token,Common.Exe,viewArgs,IntPtr.Zero,IntPtr.Zero,false,consoleFlags,env,Common.AppDir,ref viewer,out view);
+                    if(!ok) throw new Win32Exception();
+                    TerminalPid=view.pid;
+                    Native.CloseHandle(view.thread); Native.CloseHandle(view.process);
+                }
                 if(ResumeThread(p.thread)==0xffffffff) throw new Win32Exception();
             }
             finally

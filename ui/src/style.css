@@ -306,6 +306,8 @@ input.mono,pre{font-family:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospa
 .inline .btn{min-height:40px;min-width:78px}
 .helper{margin-top:10px;align-items:flex-start;line-height:1.65}
 .helper svg{margin-top:2px}
+.terminal-choice{display:flex;align-items:center;flex-wrap:wrap;gap:0 12px;margin-top:7px;color:var(--muted);font-size:12px}
+.terminal-choice label{display:flex;align-items:center;gap:7px}
 .limit{font-weight:550;font-size:13px;color:var(--text);margin-top:19px}
 .limit input{width:80px}
 .limit span{font-size:12px;font-weight:400;color:var(--muted)}

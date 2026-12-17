@@ -103,6 +103,7 @@ namespace LabQueue
             new Tool("gpu_submit","提交一个实验。command 模式需传 command 参数数组和绝对工作目录 cwd，轮到后以本人身份执行。manual 模式请省略两项，轮到后自行启动。每账号最多一个候排任务。",false,"name kind",
                 new Map{{"name",Title},{"kind",Choice("启动方式。","command","manual")},{"minutes",Minutes},
                     {"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents},
+                    {"showTerminal",new Map{{"type","boolean"},{"description","仅 command 模式。默认打开实时输出窗口，设为 false 时后台运行，仍可用 gpu_logs 读日志。"}}},
                     {"cwd",Text("实验工作目录的 Windows 绝对路径。",32767)},
                     {"command",new Map{{"type","array"},{"items",new{type="string"}},{"minItems",1},{"maxItems",4096},
                         {"description","首项为可执行文件，后续每项为一个参数。无需额外引号。"}}}},true),
@@ -166,13 +167,14 @@ namespace LabQueue
                     string cwd=Str(args,"cwd");
                     var notify=Notifications(args);
                     if(Str(args,"kind")=="manual"){
-                        if(cwd!=null || args.ContainsKey("command"))throw Invalid("自行启动不能传入命令或工作目录。");
+                        if(cwd!=null || args.ContainsKey("command") || args.ContainsKey("showTerminal"))throw Invalid("自行启动不能传入命令、工作目录或输出窗口选项。");
                         return Public(Wire.Call(new Request{op="submit",kind="manual",name=name,minutes=minutes,notify=notify}));
                     }
                     if(!args.ContainsKey("command") || cwd==null ||
                         !System.Text.RegularExpressions.Regex.IsMatch(cwd,@"^(?:[a-zA-Z]:[\\/]|\\\\[^\\]+\\[^\\]+)"))
                         throw Invalid("自动执行需要 command 数组及绝对工作目录 cwd。");
-                    return Public(Submitter.Submit(name,cwd,((IList)args["command"]).Cast<string>().ToArray(),minutes,new List<string>(),notify));
+                    return Public(Submitter.Submit(name,cwd,((IList)args["command"]).Cast<string>().ToArray(),minutes,new List<string>(),notify,
+                        !args.ContainsKey("showTerminal") || (bool)args["showTerminal"]));
                 case "gpu_wait":
                     bool turn=Str(args,"until")!="finished";
                     int ms=Num(args,"seconds",15)*1000;

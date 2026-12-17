@@ -17,6 +17,7 @@ namespace LabQueue
     {
         public string op,id,command,cwd,name,instance,kind;
         public int minutes,pid,seq,year,sidebar;
+        public bool showTerminal=true;
         public MailSelection notify;
         public string address,mailSecret,verification;
         public string draft,due,guideText;
@@ -261,7 +262,7 @@ namespace LabQueue
                 case "submit":
                     if(a.kind=="manual")return Wire.Call(new Request{op="submit",kind="manual",name=a.name,minutes=a.minutes,notify=a.notify});
                     if(a.kind!="command")return Reply.Fail("invalid","请选择启动方式。");
-                    return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify);
+                    return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify,a.showTerminal);
                 case "adopt":
                     return Wire.Call(new Request{op="adopt",pid=a.pid,instance=a.instance,id=a.id,
                         name=a.id==null?a.name:null,minutes=a.id==null?a.minutes:0,notify=a.id==null?a.notify:null});

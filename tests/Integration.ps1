@@ -94,7 +94,7 @@ try {
     $released=Invoke-TestQueue wait $mid --timeout 3
     Assert-QueueTest ($released.task.status -eq 'released' -and !$released.task.exitCode) 'release completes wait without forging an experiment exit code'
     $null=Invoke-TestQueue pause
-    $a=Invoke-TestQueue submit --name '暂停再启动' --finish-events 'failed,timed_out' --cwd $PSScriptRoot --env 'GPUQ_HELLO=测试值' '--' $python $fixture echo 'a b'
+    $a=Invoke-TestQueue submit --no-terminal --name '暂停再启动' --finish-events 'failed,timed_out' --cwd $PSScriptRoot --env 'GPUQ_HELLO=测试值' '--' $python $fixture echo 'a b'
     $id=$a.task.id
     $dup=& $q --demo submit --json --name duplicate '--' $python -V | ConvertFrom-Json
     Assert-QueueTest ($LASTEXITCODE -eq 3 -and $dup.code -eq 'already_queued' -and $dup.task.id -eq $id) 'IPC duplicate rejection includes existing ID'
@@ -108,11 +108,14 @@ try {
     $null=Invoke-TestQueue resume
     $done=Invoke-TestQueue wait $id --timeout 15
     $out=(Invoke-TestQueue logs $id).log
+    Assert-QueueTest ($done.task.showTerminal -eq $false -and $null -eq $done.task.terminalPid) 'no terminal process after queued command survives a restart'
     Assert-QueueTest ($done.task.status -eq 'succeeded' -and $out.Contains('a b / 测试值 / -1') -and $out.Contains('stderr-ok')) 'worker, Unicode, env, stdout, stderr and CPU-only mode'
     Assert-QueueTest ($out.Contains($PSScriptRoot)) 'working directory under submitting account'
     Assert-QueueTest ($done.task.notify.failure -and $done.task.notify.timeout -and !$done.task.notify.success -and !$done.task.finishDelivery -and !$done.task.readyDelivery) 'success does not trigger email when only failure and timeout are selected, including after restart'
-    $fail=& $q --demo run --json --name '退出码' --finish-events 'failed' --timeout 12 '--' $python $fixture fail | ConvertFrom-Json
+    $fail=& $q --demo run --no-terminal --json --name '退出码' --finish-events 'failed' --timeout 12 '--' $python $fixture fail | ConvertFrom-Json
+    Assert-QueueTest ($fail.task.showTerminal -eq $false -and $null -eq $fail.task.terminalPid) 'failed run creates no output window'
     Assert-QueueTest ($LASTEXITCODE -eq 7 -and $fail.task.status -eq 'failed' -and $fail.task.exitCode -eq 7) 'failed experiment exit code'
+    Assert-QueueTest ((Invoke-TestQueue logs $fail.task.id).log.Contains('BACKGROUND_FAILURE_错误')) 'windowless failure preserves stderr in personal history'
     for ($i=0;$i -lt 20;$i++) {
         $receipt=(Invoke-TestQueue get $fail.task.id).task
         if ($receipt.finishDelivery -eq 'simulated') {break}
@@ -163,6 +166,7 @@ try {
     $job=Invoke-TestQueue submit --name '终端实时输出自检 · 仅 CPU' '--' $python $fixture realtime
     $id=$job.task.id
     $turn=Invoke-TestQueue wait $id --turn --timeout 8
+    Assert-QueueTest ($turn.task.showTerminal -eq $true -and $turn.task.terminalPid -gt 0) 'default command creates an output console'
     $reader=Get-Process -Id $turn.task.terminalPid
     $worker=Get-Process -Id $turn.task.pid
     $session=(Get-Process -Id $PID).SessionId

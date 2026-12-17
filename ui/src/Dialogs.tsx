@@ -24,18 +24,19 @@ export function MailDialog({state,close,back=false}:{state:Snapshot;close:()=>vo
     <MailSettings state={state} back={close} lock={lock} label={back?'返回提交实验':'完成'}/>
   </Modal>
 }
-export type SubmitDraft={mode:Mode;name:string;cwd:string;command:string;limit:string;mail:typeof defaultMail;choice:string}
+export type SubmitDraft={mode:Mode;name:string;cwd:string;command:string;showTerminal?:boolean;limit:string;mail:typeof defaultMail;choice:string}
 export type SubmitOptions={job?:Job;process?:ProcessInfo;draft?:SubmitDraft}
 export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,restart}:{state:Snapshot;options:SubmitOptions;cwd:string;close:()=>void;done:(r:Response)=>void;saveDraft:(v:SubmitDraft|null)=>void;restart?:()=>void}){
   const [mode,change]=useState<Mode>(o.draft?.mode??(o.job||o.process?'adopt':'command'))
   const [name,setName]=useState(o.draft?.name??(o.process&&!o.job?o.process.program+' · PID '+o.process.pid:''))
   const [cwd,setCwd]=useState(o.draft?.cwd??initial),[command,setCommand]=useState(o.draft?.command??''),[limit,setLimit]=useState(o.draft?.limit??'0')
+  const [showTerminal,setShowTerminal]=useState(o.draft?.showTerminal??true)
   const [error,fail]=useState(''),[busy,setBusy]=useState(false)
   const [mail,updateMail]=useState(o.draft?.mail??defaultMail)
   const [settings,openSettings]=useState(false)
   const items=s.candidates||[]
   const [choice,setChoice]=useState(o.draft?.choice??(o.process?keyOf(o.process):items.length===1?keyOf(items[0]):''))
-  useEffect(()=>{saveDraft(busy||settings?null:{mode,name,cwd,command,limit,mail,choice})},[busy,settings,mode,name,cwd,command,limit,mail,choice,saveDraft])
+  useEffect(()=>{saveDraft(busy||settings?null:{mode,name,cwd,command,showTerminal,limit,mail,choice})},[busy,settings,mode,name,cwd,command,showTerminal,limit,mail,choice,saveDraft])
   const [refreshing,stamp]=useState(false)
   useEffect(()=>{
     if(!refreshing)return
@@ -56,7 +57,7 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
     try {
       const data=target?{id:target.id}:{name:name.trim(),minutes:Number(limit),notify}
       const result=mode==='adopt'?await call('adopt',{...data,pid:candidate!.pid,instance:candidate!.instance}):
-        await call('submit',{...data,kind:mode,...(mode==='command'?{cwd,command}:{})})
+        await call('submit',{...data,kind:mode,...(mode==='command'?{cwd,command,showTerminal}:{})})
       done(result)
     }catch(e){fail((e as Error).message)}finally{setBusy(false)}
   }
@@ -77,7 +78,10 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
         <label className="field">工作目录<div className="inline"><input name="cwd" maxLength={32000} required value={cwd} onChange={e=>setCwd(e.target.value)}/>
           <button className="btn" type="button" onClick={browse}><FolderOpen/>浏览</button></div></label>
         <label className="field">实验命令<input name="command" className="mono" required maxLength={32000} value={command} onChange={e=>setCommand(e.target.value)} placeholder={'D:\\Anaconda3\\python.exe train.py --epochs 20'}/></label>
-        <div className="helper"><SquareTerminal/>轮到后会在你的 Windows 会话中弹出实时输出终端。</div>
+        <div className="terminal-choice">
+          <label className="mail-option"><input type="checkbox" name="showTerminal" checked={showTerminal} onChange={e=>setShowTerminal(e.target.checked)}/>显示 CMD 输出窗口</label>
+          <span>{showTerminal?'关闭窗口不会停止实验。':'后台运行，输出仍保存在个人日志中。'}</span>
+        </div>
       </>:mode==='manual'?<div className="instruction">
         <div><b>1</b>轮到时会为你保留 {s.manualGraceMinutes||10} 分钟，届时可在 IDE 或 Notebook 中启动实验。</div>
         <div><b>2</b><span>单进程最近 60 秒 GPU 均值 ≥ {s.gpu?.thresholdPercent||10}% 后可认领。{releaseRule}</span></div>
@@ -148,7 +152,7 @@ export function Details({job:j,admin,act,close}:{job:Job;admin:boolean;act:Actio
     </div>}
     {j.reason&&<p className="muted">{j.reason}</p>}
     <MailDelivery job={j}/>
-    {readable?<><div className="log-title"><SquareTerminal size={16}/>个人日志<span>最近 300 行</span></div>
+    {readable?<><div className="log-title"><SquareTerminal size={16}/>个人日志<span>{j.showTerminal===false?'后台运行 · ':''}最近 300 行</span></div>
       <pre ref={viewer} onScroll={e=>{const p=e.currentTarget;follow.current=p.scrollHeight-p.clientHeight-p.scrollTop<20}}>{log}</pre></>:
       <div className="instruction">{j.kind==='command'?'命令和日志仅提交者可见。':j.status==='ready'?'请从自己的应用启动实验，再认领计算进程或确认开始。':j.status==='running'?'实验输出保留在原程序。释放名额不会停止该进程。':'自行启动的实验由原程序保存输出。'}</div>}
     <div className="detail-actions"><Actions job={j} admin={admin} act={act}/><button className="btn push" onClick={close}>关闭</button></div>

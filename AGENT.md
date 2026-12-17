@@ -62,7 +62,7 @@ args = ["mcp"]
 | `gpu_status` | 查询当前 GPU、队列、暂停原因、版本更新、队列外计算和本人可认领进程 | 可选 `recent`，追加 0–20 条历史，默认 0 |
 | `gpu_monitor` | 只读查询整卡趋势、持续计算进程和监测候选 | 可选 `seconds`，回看 1–60 秒，默认 60。可选 `metrics`，数组元素不重复 |
 | `gpu_get` | 查询指定任务的位置、状态、退出码 | `id` |
-| `gpu_submit` | 提交命令或自行启动的实验 | `name`、`kind`，命令模式另需 `cwd` 和 `command`，可选 `minutes` 和邮件提醒参数 |
+| `gpu_submit` | 提交命令或自行启动的实验 | `name`、`kind`，命令模式另需 `cwd` 和 `command`，可用 `showTerminal` 选择是否显示输出窗口，可选 `minutes` 和邮件提醒参数 |
 | `gpu_wait` | 等待轮到本人或实验结束 | `id`，可选 `until` 和 `seconds` |
 | `gpu_logs` | 读取本人命令输出的末尾，最多 128 KiB | `id`，可选 `lines`，默认 80 |
 | `gpu_usage` | 查询本人按北京时间汇总的用量 | 可选 `year`，限今年及此前四个自然年 |
@@ -181,7 +181,7 @@ $result.task
 
 ## 自行启动、认领与调整队列
 
-命令行和看板共用同一调度器。看板约每 3 秒刷新。自动执行的命令会在提交者的 Windows 会话中另开实时输出终端，关闭输出终端不会停止任务。Agent 的 `--json` 输出保持独立。
+命令行和看板共用同一调度器。看板约每 3 秒刷新。自动执行的命令默认打开实时输出终端。用户要求后台运行时，`gpu_submit` 传 `"showTerminal": false`，或在 CLI `submit` / `run` 的 `--` 前加 `--no-terminal`。传 `true` 或省略时显示终端。手动任务不传该参数。关闭或不创建窗口都不影响实验和日志，仍可用 `gpu_logs` 排查错误。Agent 的 `--json` 输出保持独立。
 
 | 操作 | 命令 |
 | --- | --- |
@@ -223,7 +223,7 @@ $r.usage.days | Where-Object { $_.date -eq $r.usage.today }
 
 - 若 Agent 工具的单次运行时间较短，把 `--timeout` 设置得更短。跨轮次保存 16 位字符串编号，用同一编号继续 `wait`。停止等待不会取消实验。
 - 只需一次阻塞调用时，用 `& $q run --name '试验' --json --timeout 600 '--' python train.py`。超时回复中包含原任务编号。
-- `status --json` 返回 `tasks`、`gpu`、`block`、`paused`、`user`。任务有 `id`、`name`、`user`、`mine`、`status`、`position`、`startedAt`、`endedAt`、`exitCode` 与 `reason`。时间是 UTC。编号是字符串，禁止转为数字。`kind` 为 `command` 时，运行中的 `pid` 是执行器 PID，`terminalPid` 是输出终端的启动 PID，仅提交者可见。`kind` 为 `manual` 时，`pid` 为待认领或已绑定的真实进程号，也可能为空。
+- `status --json` 返回 `tasks`、`gpu`、`block`、`paused`、`user`。任务有 `id`、`name`、`user`、`mine`、`status`、`position`、`startedAt`、`endedAt`、`exitCode` 与 `reason`。时间是 UTC。编号是字符串，禁止转为数字。`kind` 为 `command` 时，运行中的 `pid` 是执行器 PID，`showTerminal` 是本次任务的窗口选项，`terminalPid` 是输出终端的启动 PID，后台运行时为空。两者仅提交者可见。`kind` 为 `manual` 时，`pid` 为待认领或已绑定的真实进程号，也可能为空。
 - `gpu.outside` 是当前达到阈值的疑似队列外进程。不要终止它们。账号来自进程令牌或会话推定，见 `attribution`。遇到 `counterWarning` 或 `unmeasured` 时不作违规判断。
 - `get 编号 --json` 可随时查询。活动状态包括 `queued` 排队、`held` 暂停候排、`ready` 等待自行启动、`running` 运行中。`succeeded` 表示命令执行成功。`released` 仅表示手动名额已归还。其他终态为 `failed`、`cancelled`、`timed_out`、`interrupted`。命令的 `ok` 仅表示请求成功。判断实验结果要读 `task.status` 和 `task.exitCode`。
 - `already_queued` 返回已有任务，不等于新命令已提交。遇到网络错误或 `unavailable`，先用 `status` 核实本账号的记录，避免重复提交。不要自动取消旧任务。

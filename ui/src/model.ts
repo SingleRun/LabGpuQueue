@@ -4,6 +4,7 @@ export type MailView={
   test?:string|null;challenge?:string|null;expires?:string|null;feedback?:string|null;demoCode?:string|null;warning?:string|null
 }
 export type Job = {
+  showTerminal?:boolean|null
   claimActivity?:{available:boolean; observedSeconds:number; cpuPercent:number|null; gpuPercent:number|null; ioKBps:number|null}|null
   notify?:MailSelection|null;readyDelivery?:string|null;finishDelivery?:string|null
   id:string; name:string; user:string; status:string; submittedAt:string; startedAt:string|null;
