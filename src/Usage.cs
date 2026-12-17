@@ -95,7 +95,7 @@ namespace LabQueue
         }
 
         // Called before removing managed, recognized or below-threshold processes.
-        // Only NVIDIA C PIDs with a verified process token and positive engine time qualify.
+        // Require a verified process token and positive engine time.
         public void Observe(Card raw,EngineSample engines,DateTime now,string onlySid=null)
         {
             var previous=lastGpu;

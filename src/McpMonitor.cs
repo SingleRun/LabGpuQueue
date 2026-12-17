@@ -94,7 +94,7 @@ namespace LabQueue
                 .Select(p=>Project(p,metrics)).ToArray();
             return new Map{{"ok",true},{"mode",reply.mode},{"device",gpu.name},{"uuid",gpu.uuid},
                 {"sampledAt",gpu.sampledAt},{"seconds",seconds},{"metrics",metrics},{"samples",rows},
-                {"windowSeconds",gpu.windowSeconds},{"thresholdPercent",gpu.thresholdPercent},
+                {"windowSeconds",gpu.windowSeconds},{"processWindowSeconds",60},{"thresholdPercent",gpu.thresholdPercent},
                 {"averagePercent",gpu.averagePercent},{"counterWarning",gpu.counterWarning},
                 {"sustained",gpu.outside},{"monitorCandidates",reply.monitorCandidates??new List<Outside>()}};
         }

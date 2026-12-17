@@ -48,7 +48,8 @@ namespace LabQueue
   gpuq updates [--json]                      查看版本、更新计划和维护状态
   gpuq submit --name 名称 [选项] -- 程序 参数   提交后返回任务编号
   gpuq submit --manual --name 名称 [--minutes 分钟]   排队后自行启动
-  gpuq claim --pid 进程号 --name 名称          认领本人的队列外计算，繁忙时排队
+  gpuq claim --pid 进程号 --name 名称          认领本人 GPU 进程（C、C+G 或 G），繁忙时排队
+      认领生效后，最近 60 秒单核 CPU、GPU 和读写均值同时低于 5%、5%、100 KB/s 时自动释放名额，不关闭程序。
   gpuq claim --pid 进程号 --job 编号           绑定到本人已有的手动任务
   gpuq start 编号 | finish 编号               确认自行启动或释放名额，不结束进程
   gpuq move-last 编号                        将自己的候排任务移至队尾
@@ -96,6 +97,10 @@ namespace LabQueue
             if(j.status=="ready") pos+="  请于 "+Labels.Time(j.readyUntil)+" 前认领或确认开始";
             Console.WriteLine("{0}  {1}{2}  {3}  {4}  {5}",j.id,Labels.State(j.status),pos,j.user,j.name,
                 j.reason??(j.startedAt==null?"":Labels.Span(j.startedAt,j.endedAt)));
+            var a=j.claimActivity;
+            if(a!=null)Console.WriteLine(!a.available?"  等待完整的进程计数器":
+                a.observedSeconds<60?"  空闲检测采样 "+a.observedSeconds+"/60 秒":
+                String.Format("  最近 60 秒均值  单核 CPU {0}%  GPU {1}%  读写 {2} KB/s",a.cpuPercent,a.gpuPercent,a.ioKBps));
         }
         static int Print(Reply r)
         {
@@ -130,7 +135,7 @@ namespace LabQueue
                         if(g.averagePercent.HasValue)Console.WriteLine("整卡 {0} 秒均值 {1}%",g.windowSeconds,g.averagePercent);
                         if(g.counterWarning!=null) Console.WriteLine(g.counterWarning);
                         if(g.observing>0) Console.WriteLine("采样中，候选进程数 "+g.observing);
-                        foreach(var p in g.outside) Console.WriteLine((r.mode=="probe"?"持续计算（未比对队列）":"疑似队列外计算")+"  {0}  {1}  PID {2}  {3} 秒账号均值 {4}%",p.user,p.program,p.pid,g.windowSeconds,p.averagePercent);
+                        foreach(var p in g.outside) Console.WriteLine((r.mode=="probe"?"持续计算（未比对队列）":"疑似队列外计算")+"  {0}  {1}  PID {2}  {3} 秒进程均值 {4}%",p.user,p.program,p.pid,p.observedSeconds,p.averagePercent);
                         if(r.monitorCandidates!=null)foreach(var p in r.monitorCandidates)
                             Console.WriteLine("候选持续计算进程  {0}  {1}  PID {2}",p.user,p.program,p.pid);
                         foreach(var p in g.unmeasured)if(r.monitorCandidates==null || !r.monitorCandidates.Any(c=>c.pid==p.pid && c.instance==p.instance))
@@ -138,7 +143,7 @@ namespace LabQueue
                     }
                 }
                 if(r.candidates!=null) foreach(var p in r.candidates)
-                    Console.WriteLine("本人可认领    {0}    PID {1}    会话 {2}",p.program,p.pid,p.sessionId);
+                    Console.WriteLine("本人可认领    {0}    PID {1}    会话 {2}    {3}    60 秒 GPU 均值 {4:0.##}%",p.program,p.pid,p.sessionId,p.gpuType,p.processAveragePercent);
                 if(r.task!=null) PrintTask(r.task);
                 if(r.tasks!=null)
                 {
@@ -264,7 +269,7 @@ namespace LabQueue
                             var state=Wire.Query("status");
                             if(!state.ok) return Print(state);
                             var candidate=state.candidates==null?null:state.candidates.FirstOrDefault(p=>p.pid==pid);
-                            if(candidate==null) throw new Problem("not_candidate","未发现本人可认领的 GPU 进程，请核对 status 中的 candidates。");
+                            if(candidate==null) throw new Problem("not_candidate","未发现本人可认领的 GPU 进程，单进程须采满 60 秒且 GPU 均值达标，请核对 status 中的 candidates。");
                             stamp=candidate.instance;
                         }
                         return Print(Wire.Call(new Request{op="adopt",id=job,pid=pid,instance=stamp,name=title,minutes=minutes,notify=claimMail}));

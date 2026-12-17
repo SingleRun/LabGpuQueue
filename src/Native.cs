@@ -132,6 +132,24 @@ namespace LabQueue
         }
         [DllImport("kernel32.dll",SetLastError=true)]
         static extern bool GetProcessTimes(IntPtr process,out long created,out long exited,out long kernel,out long user);
+        [StructLayout(LayoutKind.Sequential)]
+        struct IoCounters
+        {
+            public ulong reads,writes,other,readBytes,writeBytes,otherBytes;
+        }
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool GetProcessIoCounters(IntPtr process,out IoCounters counters);
+        internal static bool ReadWork(IntPtr handle,out long cpu,out long bytes)
+        {
+            long created,exited,kernel,user;
+            IoCounters io;
+            cpu=bytes=0;
+            if(!GetProcessTimes(handle,out created,out exited,out kernel,out user) ||
+               !GetProcessIoCounters(handle,out io))return false;
+            cpu=kernel+user;
+            bytes=(long)(io.readBytes+io.writeBytes);
+            return cpu>=0 && bytes>=0;
+        }
         static string Instance(IntPtr handle)
         {
             long created,exited,kernel,user;
@@ -220,6 +238,7 @@ namespace LabQueue
         IntPtr handle;
         public ProcessWatch(IntPtr value) {handle=value;}
         public bool Alive {get {return handle!=IntPtr.Zero && WaitForSingleObject(handle,0)==258;}}
+        public bool ReadWork(out long cpu,out long bytes){return Native.ReadWork(handle,out cpu,out bytes);}
         public void Dispose() {if(handle!=IntPtr.Zero) {Native.CloseHandle(handle);handle=IntPtr.Zero;}}
     }
 
@@ -286,22 +305,24 @@ namespace LabQueue
         public int Pid, TerminalPid;
         public bool Exited { get { return WaitForSingleObject(process,0)==0; } }
         public int ExitCode { get { int code; if(!GetExitCodeProcess(process,out code)) throw new Win32Exception(); return code; } }
-        public bool Contains(int pid)
+        public System.Collections.Generic.HashSet<int> Members()
         {
-            if (job==IntPtr.Zero) return false;
+            var members=new System.Collections.Generic.HashSet<int>();
+            if(job==IntPtr.Zero)return members;
             // Query the job directly, even when a child process restricts access to its handle.
             for(int slots=64;slots<=65536;slots*=2)
             {
                 var buffer=new byte[8+slots*IntPtr.Size];
                 bool ok=QueryInformationJobObject(job,3,buffer,buffer.Length,IntPtr.Zero);
-                if(!ok && Marshal.GetLastWin32Error()!=234) return false;
+                if(!ok && Marshal.GetLastWin32Error()!=234) break;
                 int count=Math.Min(slots,BitConverter.ToInt32(buffer,4));
                 for(int i=0;i<count;i++)
-                    if(BitConverter.ToInt32(buffer,8+i*IntPtr.Size)==pid) return true;
+                    members.Add(BitConverter.ToInt32(buffer,8+i*IntPtr.Size));
                 if(ok) break;
             }
-            return false;
+            return members;
         }
+        public bool Contains(int pid){return Members().Contains(pid);}
         public static Experiment Start(Record r)
         {
             if(!Common.ValidId(r.id)) throw new InvalidDataException();

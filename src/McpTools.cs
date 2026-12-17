@@ -92,14 +92,14 @@ namespace LabQueue
             return MailSelection.From(ready,finish,events);
         }
         public static readonly Tool[] List={
-            new Tool("gpu_status","查看 GPU、队列和派发状态。update 包含维护计划和版本，restart 为 true 时重新连接 MCP。切换时按原编号续查，不重复提交。gpu.gpuUtilization 对应任务管理器。monitorCandidates 是观察对象，只有 candidates 可认领。readonly 仅供监测。提交前先核对 mine。",true,"",
+            new Tool("gpu_status","查看 GPU、队列和派发状态。update 包含维护计划和版本，restart 为 true 时重新连接 MCP。切换时按原编号续查，不重复提交。gpu.gpuUtilization 对应任务管理器。monitorCandidates 是观察对象，只有 candidates 可认领，processAveragePercent 为单进程最近 60 秒 GPU 均值。readonly 仅供监测。提交前先核对 mine。",true,"",
                 new Map{{"recent",Number(0,20,"附带最近结束的任务条数，默认 0。")}}),
-            new Tool("gpu_monitor","读取整卡趋势、持续计算进程 sustained 和候选 monitorCandidates。候选不算告警。未安装服务时首次调用开始本机只读采样。缺失值为 null，体验模式无真实样本。",true,"",
+            new Tool("gpu_monitor","读取整卡趋势、持续计算进程 sustained 和候选 monitorCandidates。三类进程均按单进程最近 60 秒 GPU 均值判断，队列外告警与认领共用门槛。候选不算告警。未安装服务时首次调用开始本机只读采样。缺失值为 null，体验模式无真实样本。",true,"",
                 new Map{{"seconds",Number(1,60,"回看秒数，默认 60。仅返回已采集的时间点，不阻塞等待。")},
                     {"metrics",new Map{{"type","array"},{"minItems",1},{"maxItems",McpMonitor.Metrics.Length},{"uniqueItems",true},
                         {"items",Choice("整卡指标名。",McpMonitor.Metrics)},
                         {"description","默认 GPU 利用率（最忙引擎）、显存占比、显存读写忙碌率。nvidiaUtilization 为性能分析中的 GPU-Util。温度单位 °C。"}}}}),
-            new Tool("gpu_get","按编号查询任务状态、位置和退出码。",true,"id",new Map{{"id",Id}}),
+            new Tool("gpu_get","按编号查询状态、位置和退出码。本人运行中的认领任务可查看 claimActivity 的采样进度与单核 CPU、GPU、读写均值。released 只表示名额已释放，原因见 reason。",true,"id",new Map{{"id",Id}}),
             new Tool("gpu_submit","提交一个实验。command 模式需传 command 参数数组和绝对工作目录 cwd，轮到后以本人身份执行。manual 模式请省略两项，轮到后自行启动。每账号最多一个候排任务。",false,"name kind",
                 new Map{{"name",Title},{"kind",Choice("启动方式。","command","manual")},{"minutes",Minutes},
                     {"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents},
@@ -113,7 +113,7 @@ namespace LabQueue
                 new Map{{"id",Id},{"lines",Number(1,5000,"末尾行数，默认 80。")}}),
             new Tool("gpu_usage","查看本人按北京时间统计的每日 GPU 活跃秒数和队列占用秒数。",true,"",
                 new Map{{"year",Number(1,9999,"今年及此前四个自然年之一，省略时返回保存的所有日期。")}}),
-            new Tool("gpu_claim","按用户指示认领 gpu_status.candidates 中的本人进程。绑定已有手动任务传 id，新建登记传 name，可设 minutes。繁忙时排队。",false,"pid instance",
+            new Tool("gpu_claim","按用户指示从 gpu_status.candidates 认领本人进程，gpuType 可为 C、C+G 或 G。单进程须采满 60 秒且 GPU 均值 ≥ gpu.thresholdPercent（默认 10%）。绑定已有手动任务传 id，新建登记传 name，可设 minutes。繁忙时排队。生效后该 PID 最近 60 秒平均单核 CPU < 5%、GPU < 5%、读写 < 100 KB/s 同时成立时自动释放，不关闭程序。",false,"pid instance",
                 new Map{{"pid",Number(1,Int32.MaxValue,"候选进程号。")},{"instance",Text("原样传递同一个候选项的 instance。",128)},
                     {"id",Id},{"name",Title},{"minutes",Minutes},{"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents}}),
             new Tool("gpu_manage","仅调整本人任务。hold 暂停候排，unhold 恢复到队尾，move-last 移尾，start 确认手动启动，finish 释放手动名额并保留外部进程。",false,"id action",

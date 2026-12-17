@@ -67,13 +67,17 @@ namespace LabQueue
                     card.performanceState=null;
                 if(card.utilization<0 || card.utilization>100)card.utilization=-1;
                 else {card.nvidiaUtilization=card.utilization;card.utilizationSource="nvidia";}
+                var seen=new System.Collections.Generic.HashSet<int>();
                 foreach(XmlNode p in node.SelectNodes("processes/process_info"))
                 {
-                    // WDDM also reports the shell, browser and desktop as C+G. Only C is evidence here.
+                    string type=Value(p,"type");
                     int pid;
-                    if(Value(p,"type")!="C" || !Int32.TryParse(Value(p,"pid"),out pid) || pid<=0) continue;
-                    if(!card.outside.Any(o=>o.pid==pid) && card.outside.Count<128)
-                        card.outside.Add(Native.DescribeProcess(pid,Value(p,"process_name")));
+                    if((type!="C" && type!="C+G" && type!="G") ||
+                       !Int32.TryParse(Value(p,"pid"),out pid) || pid<=0 || !seen.Add(pid))continue;
+                    var item=Native.DescribeProcess(pid,Value(p,"process_name"));
+                    item.gpuType=type;
+                    if(type=="C")card.outside.Add(item);
+                    else card.graphics.Add(item);
                 }
                 return card;
             }

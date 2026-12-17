@@ -1,10 +1,12 @@
 import {useEffect,useRef,useState,type ReactNode,type FormEvent} from 'react'
 import {AlertTriangle,Check,ChevronDown,Copy,FolderOpen,Info,Link2,Monitor,RefreshCw,SquareTerminal,X} from 'lucide-react'
-import {bindable,inSlot,keyOf,modeLabel,time,type Job,type ProcessInfo,type Snapshot,type Response} from './model'
+import {bindable,inSlot,keyOf,modeLabel,processKind,time,type Job,type ProcessInfo,type Snapshot,type Response} from './model'
 import {Actions,JobTime,Status,type Action} from './Jobs'
 import {call,refresh} from './bridge'
 import {WindowStrip} from './WindowFrame'
 import {defaultMail,mailSelection,MailDelivery,MailOptions,MailSettings} from './Mail'
+
+const releaseRule='进程退出，或最近 60 秒的单核 CPU、GPU 和读写均值同时低于 5%、5% 和 100 KB/s 时，自动释放名额，不关闭程序。'
 
 export function Modal({title,children,close,wide=false,locked=false,explicitClose=false}:{title:string;children:ReactNode;close:()=>void;wide?:boolean;locked?:boolean;explicitClose?:boolean}){
   const ref=useRef<HTMLDialogElement>(null)
@@ -78,19 +80,20 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
         <div className="helper"><SquareTerminal/>轮到后会在你的 Windows 会话中弹出实时输出终端。</div>
       </>:mode==='manual'?<div className="instruction">
         <div><b>1</b>轮到时会为你保留 {s.manualGraceMinutes||10} 分钟，届时可在 IDE 或 Notebook 中启动实验。</div>
-        <div><b>2</b>回到队列认领进程，进程退出后自动释放名额。</div>
+        <div><b>2</b><span>单进程最近 60 秒 GPU 均值 ≥ {s.gpu?.thresholdPercent||10}% 后可认领。{releaseRule}</span></div>
         <div><b>3</b>找不到进程时可「确认开始」，结束后请主动释放名额。</div>
       </div>:<>
-        <label className="field">本账号的 GPU 计算进程<div className="inline">
+        <label className="field">本账号的 GPU 进程<div className="inline">
           <span className="select"><select value={candidate?choice:''} name="candidate" onChange={e=>setChoice(e.target.value)} required>
-            <option value="" disabled>{items.length?'选择要认领的进程':'暂无可认领的计算进程'}</option>
-            {items.map(p=><option key={keyOf(p)} value={keyOf(p)}>{p.program}　PID {p.pid}　会话 {p.sessionId}</option>)}
+            <option value="" disabled>{items.length?'选择实验实际使用的进程':'暂无可认领的 GPU 进程'}</option>
+            {items.map(p=><option key={keyOf(p)} value={keyOf(p)}>{p.program}　PID {p.pid}　{processKind(p)}　{p.processAveragePercent!=null?`60 秒均值 ${+p.processAveragePercent.toFixed(2)}%　`:""}会话 {p.sessionId}</option>)}
           </select><ChevronDown size={15}/></span>
           <button type="button" className="btn" onClick={()=>{refresh();stamp(true)}}><RefreshCw className={refreshing?'spin':''}/>刷新</button></div></label>
-        <div className="helper"><Info/>{s.mode==='demo'?'体验队列不连接真实显卡，认领进程需要共享服务。':target&&inSlot(target)?'认领后归入当前实验。进程退出会自动释放名额。':'按排队顺序登记，轮到前仍会监测队列外计算。进程退出后自动释放名额。'}</div>
+        <div className="helper"><Info/>{s.mode==='demo'?'体验队列不连接真实显卡，认领进程需要共享服务。':
+          '单进程须采满 60 秒，GPU 均值 ≥ '+(s.gpu?.thresholdPercent||10)+'%。'+(target&&inSlot(target)?'认领后归入当前实验。':'轮到你时开始检测。')+releaseRule}</div>
       </>}
       {!target&&<label className="limit">最长运行时间<input type="number" name="minutes" min="0" step="1" max={s.maxMinutes||525600} value={limit} onChange={e=>setLimit(e.target.value)}/>分钟
-        <span>填 0 {s.maxMinutes?'使用管理员上限 '+s.maxMinutes+' 分钟':mode==='manual'?'认领后不限，未绑定默认 60 分钟':'不设上限'}</span></label>}
+        <span>填 0 {s.maxMinutes?'使用管理员上限 '+s.maxMinutes+' 分钟':mode==='manual'?'未绑定默认 60 分钟，认领后按空闲释放':mode==='adopt'?'不设时限，仍按空闲释放':'不设上限'}</span></label>}
       {target?<MailDelivery job={target}/>:<MailOptions mail={s.mail} manual={mode!=='command'} value={mail} change={v=>{updateMail(v);fail('')}} settings={()=>openSettings(true)}/>}
       {(mailError||error)&&<div role="alert" className="form-error">{mailError||error}</div>}
       <div className="modal-actions">
@@ -133,6 +136,16 @@ export function Details({job:j,admin,act,close}:{job:Job;admin:boolean;act:Actio
       <span>{j.status==='ready'?'请在此时间前启动':'开始时间'}<b>{time(j.readyUntil||j.startedAt,true)}</b></span>
       <span>运行时长<b><JobTime job={j}/>{j.exitCode!=null?' · 退出码 '+j.exitCode:''}</b></span>
     </div>
+    {j.claimActivity&&<div className="instruction" data-claim-activity>
+      <strong>{!j.claimActivity.available?'等待进程计数器，暂不判断空闲':j.claimActivity.observedSeconds<60?
+        '空闲检测 · 已采样 '+j.claimActivity.observedSeconds+' / 60 秒':'最近 60 秒进程均值'}</strong>
+      {j.claimActivity.observedSeconds===60&&<section className="details-grid">
+        <span>单核 CPU<b>{j.claimActivity.cpuPercent}%</b></span>
+        <span>GPU<b>{j.claimActivity.gpuPercent}%</b></span>
+        <span>读写合计<b>{j.claimActivity.ioKBps} KB/s</b></span>
+      </section>}
+      <p className="muted">{releaseRule}</p>
+    </div>}
     {j.reason&&<p className="muted">{j.reason}</p>}
     <MailDelivery job={j}/>
     {readable?<><div className="log-title"><SquareTerminal size={16}/>个人日志<span>最近 300 行</span></div>

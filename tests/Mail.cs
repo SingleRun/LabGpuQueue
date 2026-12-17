@@ -177,7 +177,7 @@ namespace LabQueue
                 Op(q,me,"finish",quick.id);q.DeliverOne(m=>{});
                 using(var current=Process.GetCurrentProcess()){
                     var candidate=Native.DescribeProcess(current.Id,null);
-                    q.Observe(WithProcess(candidate));
+                    Warm(q,candidate);
                     var claim=Adopt(candidate);claim.notify=options;
                     var adopted=q.Handle(me,claim).task;
                     Letter first=null,final=null;

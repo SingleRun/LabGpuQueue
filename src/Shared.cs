@@ -26,6 +26,7 @@ namespace LabQueue
         public string id, name, user, status, submittedAt, startedAt, endedAt, reason;
         public string kind="command", readyUntil, program;
         public int? terminalPid;
+        public ClaimActivity claimActivity;
         public MailSelection notify;
         public string readyDelivery,finishDelivery;
         public bool mine;
@@ -38,10 +39,10 @@ namespace LabQueue
     public sealed class Outside
     {
         public int pid;
-        public string user, program, attribution, instance, candidateReason;
+        public string user, program, attribution, instance, candidateReason, gpuType;
         internal string ownerSid;
         public int sessionId;
-        public double? averagePercent;
+        public double? averagePercent, processAveragePercent;
         public int observedSeconds;
     }
     public sealed class Card
@@ -60,6 +61,9 @@ namespace LabQueue
         public string counterWarning;
         public List<Outside> unmeasured = new List<Outside>();
         public List<Outside> outside = new List<Outside>();
+        // Keep graphics separate until usage accounting finishes. Do not
+        // credit idle desktop redraws to the heatmap or to another PID's alert.
+        internal readonly List<Outside> graphics=new List<Outside>();
     }
     public sealed class Reply
     {

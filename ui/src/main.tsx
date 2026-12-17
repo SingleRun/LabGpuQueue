@@ -244,7 +244,7 @@ function App(){
           <button className="link push" onClick={()=>act('adopt',manual)}>认领进程</button><button className="link" onClick={()=>act('finish',manual)}>释放名额</button></div>}
         {(isQueue||page==='monitor'||page==='outside')&&<Device gpu={s.gpu} demo={demo}/>}
         {isQueue&&!!alerts.length&&<button className="banner warn clickable" onClick={()=>go('outside')}><TriangleAlert/>
-          <b>疑似队列外计算</b><span className="truncate">{shortName(alerts[0].user)} · {alerts[0].program} · {s.gpu?.windowSeconds} 秒账号均值 {alerts[0].averagePercent}% {alerts.length>1?'等 '+alerts.length+' 个进程':''}</span>
+          <b>疑似队列外计算</b><span className="truncate">{shortName(alerts[0].user)} · {alerts[0].program} · 60 秒进程均值 {alerts[0].averagePercent}% {alerts.length>1?'等 '+alerts.length+' 个进程':''}</span>
           <span className="push">查看详情</span><ArrowRight/></button>}
         {page==='history'&&!historyReady?<div className="panel empty">正在读取历史记录…</div>:
           (isQueue||page==='history')&&<Jobs key={page} state={s} history={!isQueue} act={act} openGuide={()=>go('agent')}/>}

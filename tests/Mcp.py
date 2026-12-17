@@ -108,6 +108,11 @@ with Session() as c:
     check({t["name"] for t in tools} == names and all(t["inputSchema"]["additionalProperties"] is False for t in tools),
           "ten tools with strict schemas and no service administration")
     monitor = next(t for t in tools if t["name"] == "gpu_monitor")
+    claim_help = next(t["description"] for t in tools if t["name"] == "gpu_claim")
+    get_help = next(t["description"] for t in tools if t["name"] == "gpu_get")
+    check(all(s in claim_help for s in ("C+G", "60", "gpu.thresholdPercent", "10%", "CPU < 5%", "GPU < 5%", "100 KB/s"))
+          and "claimActivity" in get_help and "released" in get_help,
+          "MCP documents mixed claims, means and the difference between release and success")
     choices = monitor["inputSchema"]["properties"]["metrics"]
     check(monitor["annotations"]["readOnlyHint"] and choices["uniqueItems"]
           and "gpuUtilization" in choices["items"]["enum"] and "nvidiaUtilization" in choices["items"]["enum"],

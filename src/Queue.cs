@@ -21,6 +21,7 @@ namespace LabQueue
             if(notify!=null && notify.ready && turnMail==null)turnMail=new MailTicket{deadline=readyUntil};
         }
         internal int? terminalPid;
+        internal ClaimWindow claim;
         internal bool Pending {get {return status=="queued" || status=="held";}}
         internal bool Manual {get {return kind=="manual";}}
         public int? exitCode, pid;
@@ -29,6 +30,7 @@ namespace LabQueue
             return new TaskInfo {id=id,user=user,name=name,status=status,submittedAt=submittedAt,startedAt=startedAt,
                 endedAt=endedAt,reason=reason,mine=sid==c.Sid,exitCode=exitCode,pid=pid,
                 kind=kind,readyUntil=readyUntil,program=program,terminalPid=sid==c.Sid?terminalPid:null,
+                claimActivity=sid==c.Sid && claim!=null?claim.Current:null,
                 notify=sid==c.Sid?notify:null,
                 readyDelivery=sid==c.Sid && turnMail!=null?turnMail.state:null,
                 finishDelivery=sid==c.Sid && endMail!=null?endMail.state:null,
@@ -64,6 +66,7 @@ namespace LabQueue
         Experiment process;
         ProcessWatch bound;
         List<Outside> samples=new List<Outside>();
+        bool Eligible(Outside p){return gpu.outside.Contains(p);}
         bool claimed, stopped;
         string fault;
         Card gpu;
@@ -72,7 +75,7 @@ namespace LabQueue
             store=releases;checking=trial;
             LoadUpdates();
             config=settings;
-            activity=new ActivityWindow(settings.windowSeconds,settings.thresholdPercent);
+            activity=new ActivityWindow(settings.windowSeconds,settings.thresholdPercent,60);
             if(settings.maxMinutes<0 || settings.maxMinutes>525600) throw new InvalidDataException("maxMinutes 超出范围。");
             if(settings.manualGraceMinutes<1 || settings.manualGraceMinutes>120) throw new InvalidDataException("manualGraceMinutes 应为 1 至 120。");
             Directory.CreateDirectory(dir);
@@ -91,6 +94,7 @@ namespace LabQueue
                 {
                     bound=Native.Watch(j.pid.Value,j.sid,j.instance);
                     if(bound==null) End(j,"released",null,"重启后未找到原认领进程，已释放名额。");
+                    else j.claim=new ClaimWindow();
                 }
                 if(!checking)Save();
             }
@@ -128,7 +132,7 @@ namespace LabQueue
             }
             j.status=status; j.endedAt=Common.Now(); j.reason=reason; j.exitCode=exit;
             if(j.notify!=null && j.notify.Includes(status) && j.endMail==null)j.endMail=new MailTicket();
-            j.payload=null; j.pid=null; j.instance=null; j.readyUntil=null; j.yieldTo=null;
+            j.payload=null; j.pid=null; j.instance=null; j.readyUntil=null; j.yieldTo=null;j.claim=null;
         }
         internal Record Running { get {return state.jobs.SingleOrDefault(j=>j.status=="running" || j.status=="ready");} }
         internal List<Record> Waiting()
@@ -150,20 +154,40 @@ namespace LabQueue
             entry.yieldTo=prior==null?null:prior.id;
             state.jobs.Add(entry);
         }
-        public void Observe(Card card, EngineSample usage=null)
+        readonly System.Diagnostics.Stopwatch elapsed=System.Diagnostics.Stopwatch.StartNew();
+        void ObserveClaim(Record current,Card card,EngineSample usage)
+        {
+            long cpu,bytes;
+            EngineLoad load;
+            int pid=current.pid.Value;
+            if(card.error!=null || usage==null || usage.incomplete.Contains(pid) ||
+               !usage.processes.TryGetValue(pid,out load) || !bound.ReadWork(out cpu,out bytes))
+                current.claim.Reset();
+            else
+                current.claim.Add(card.uuid,elapsed.Elapsed.Ticks,cpu,bytes,load.Peak);
+        }
+        public void Observe(Card card, EngineSample usage=null){ObserveAt(card,usage,elapsed.Elapsed.Ticks);}
+        internal void ObserveAt(Card card,EngineSample usage,long now)
         {
             lock(gate)
             {
                 if(stopped || frozen)return;
                 if(checking){gpu=card;return;}
-                ledger.Observe(card,usage,DateTime.UtcNow);
-                if(process!=null) card.outside.RemoveAll(p=>process.Contains(p.pid));
                 var current=Running;
+                // A mixed/graphics process contributes to usage only when it is
+                // part of an experiment. A claim still watches the exact PID.
+                var managed=process!=null?process.Members():new HashSet<int>();
                 if(bound!=null && bound.Alive && current!=null)
-                    card.outside.RemoveAll(p=>p.pid==current.pid);
-                // Keep verified personal candidates even while the alert window warms up.
-                samples=card.outside.Where(p=>p.ownerSid!=null && p.instance!=null).ToList();
-                activity.Filter(card,usage,DateTime.UtcNow);
+                {
+                    ObserveClaim(current,card,usage);
+                    managed.Add(current.pid.Value);
+                }
+                if(managed.Count>0)card.outside.AddRange(card.graphics.Where(p=>managed.Contains(p.pid)));
+                ledger.Observe(card,usage,DateTime.UtcNow);
+                card.outside.RemoveAll(p=>managed.Contains(p.pid));
+                card.graphics.RemoveAll(p=>managed.Contains(p.pid));
+                samples=card.outside.Concat(card.graphics).Where(p=>p.ownerSid!=null && p.instance!=null).ToList();
+                activity.FilterAt(card,usage,now);
                 trend.Add(card);
                 gpu=card;
                 // A pending claim should not lock the waiting quota after its process exits.
@@ -236,13 +260,14 @@ namespace LabQueue
                 return;
             }
             if(job.useDefaultManualLimit) {job.minutes=0;job.useDefaultManualLimit=false;}
+            job.claim=new ClaimWindow();
             var pid=job.pid.Value;
             var sample=samples.FirstOrDefault(p=>p.pid==pid && p.instance==job.instance);
             if(sample!=null)
             {
                 samples.Remove(sample);
                 activity.Forget(sample);
-                if(sample.observedSeconds<gpu.windowSeconds && gpu.observing>0) gpu.observing--;
+                if(sample.candidateReason!=null && sample.observedSeconds<gpu.windowSeconds && gpu.observing>0) gpu.observing--;
             }
             gpu.outside=gpu.outside.Where(p=>p.pid!=pid).ToList();
             gpu.unmeasured=gpu.unmeasured.Where(p=>p.pid!=pid).ToList();
@@ -253,8 +278,8 @@ namespace LabQueue
             if(DeviceError()!=null) return Reply.Fail("gpu_error",DeviceError());
             if(caller.Session<=0) return Reply.Fail("denied","请在本人的 Windows 登录会话中认领进程。");
             var sample=samples.FirstOrDefault(p=>p.pid==req.pid && p.instance==req.instance && p.ownerSid==caller.Sid);
-            if(sample==null || (process!=null && process.Contains(req.pid)))
-                return Reply.Fail("not_candidate","未找到本人可认领的 GPU 进程。请刷新后核对 PID 和账号。");
+            if(sample==null || !Eligible(sample) || (process!=null && process.Contains(req.pid)))
+                return Reply.Fail("not_candidate","请核对本人进程。该进程须采满 60 秒，GPU 均值至少为 "+config.thresholdPercent+"%。");
             if(req.id!=null && entry==null) return Reply.Fail("not_found","任务不存在。");
             if(entry!=null)
             {
@@ -335,7 +360,7 @@ namespace LabQueue
                     case "adopt":
                         error=Adopt(caller,req,ref entry);
                         if(error!=null) return error;
-                        if(entry.Pending) reply.message="认领申请已排队。轮到后自动归入队列，等待期间仍按队列外计算监测。";
+                        if(entry.Pending) reply.message="认领申请已排队。轮到后自动归入队列并开始检测空闲。";
                         break;
                     case "move-last":case "hold":case "unhold":
                         if(entry==null) return Reply.Fail("not_found","没有该任务，或记录已过期。");
@@ -382,11 +407,14 @@ namespace LabQueue
                     reply.update=UpdateStatus(caller,req);
                     reply.mail=mail.View(caller,req.mailDetails);
                     reply.gpu=gpu;
-                    reply.candidates=DeviceError()!=null?new List<Outside>():
+                    var personal=DeviceError()!=null?new List<Outside>():
                         samples.Where(p=>p.ownerSid==caller.Sid && !state.jobs.Any(j=>j.Pending &&
-                            j.pid==p.pid && j.instance==p.instance)).ToList();
+                            j.pid==p.pid && j.instance==p.instance))
+                        .OrderBy(p=>p.gpuType=="G"?2:p.gpuType=="C+G"?1:0)
+                        .ThenBy(p=>p.program,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.pid).ToList();
                     // Never turn monitoring into a cross-account list of claimable processes.
-                    reply.monitorCandidates=reply.candidates.Where(p=>p.candidateReason!=null && !gpu.outside.Contains(p)).ToList();
+                    reply.candidates=personal.Where(Eligible).ToList();
+                    reply.monitorCandidates=personal.Where(p=>p.candidateReason!=null && p.gpuType!="C+G" && p.gpuType!="G").ToList();
                     if(req.includeTrend)reply.trend=trend.Since(DateTime.UtcNow.AddSeconds(-60));
                     reply.tasks=new List<TaskInfo>();
                     var current=Running;
@@ -425,6 +453,8 @@ namespace LabQueue
                 else if(current.status=="ready") return false;
                 else if(bound!=null && !bound.Alive)
                     End(current,"released",null,"认领进程已退出，已自动释放名额。");
+                else if(bound!=null && current.claim.Complete)
+                    End(current,"released",null,"认领进程最近 60 秒的单核 CPU、GPU 和读写均值均低于阈值，判定任务已完成，已自动释放名额。外部程序仍可运行。");
                 else if(current.minutes>0 && age.TotalMinutes>=current.minutes)
                     End(current,"timed_out",null,"使用时间已到，仅释放名额，未停止外部进程。");
                 else return false;

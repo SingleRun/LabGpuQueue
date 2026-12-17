@@ -214,14 +214,22 @@ namespace LabQueue
             person.readyUntil=now.AddMinutes(10).ToString("o");
             r.tasks[1].position=1;r.tasks[2].position=2;
             await Show(r);await Save("ready");
-            var candidate=new Outside {user=r.user,program="python.exe",pid=24680,averagePercent=31.4,observedSeconds=60,sessionId=3,instance="abcd",attribution="token"};
-            r.candidates=new List<Outside>{candidate};
-            r.gpu.outside.Add(candidate);
+            var candidate=new Outside {user=r.user,program="python.exe",pid=24680,processAveragePercent=27,averagePercent=27,observedSeconds=60,sessionId=3,instance="abcd",attribution="token"};
+            r.candidates=new List<Outside>{candidate,
+                new Outside{user=r.user,program="MATLAB.exe",gpuType="C+G",processAveragePercent=22,pid=19001,instance="mat",sessionId=3},
+                new Outside{user=r.user,program="browser.exe",gpuType="G",processAveragePercent=14,pid=19002,instance="gfx",sessionId=3}};
+            r.gpu.outside.AddRange(r.candidates);
             await Show(r);
             await Click("[data-nav=outside]");
             await Save("outside");
             await Click(".outside .link");
             await Save("claim");
+            Check(await Js(@"(()=>{
+                const d=document.querySelector('dialog[open]'),list=d.querySelector('select[name=candidate]');
+                return list.options.length===4 && list.options[2].text.includes('混合') && list.options[2].text.includes('22%') &&
+                    list.options[3].text.includes('图形') && d.innerText.includes('60 秒') && d.innerText.includes('100 KB/s') &&
+                    document.querySelectorAll('[data-process=sustained]').length===3;
+            })()")=="true","graphics and mixed PIDs share alert and claim eligibility, with the idle rule visible");
             await Click(".modal-head button");
             // A new claim has an editable name, unlike the existing reservation above.
             r.tasks.Clear();await Show(r);
@@ -237,6 +245,18 @@ namespace LabQueue
             await Click("dialog .modal-head [aria-label=关闭]");
             Check(await Js("!document.querySelector('dialog') && !!document.querySelector('[data-page=outside]')")=="true" && form.Visible,
                 "the claim close button dismisses just the dialog");
+            person.status="running";person.readyUntil=null;person.pid=19001;person.startedAt=now.ToString("o");
+            person.claimActivity=new ClaimActivity{available=true,observedSeconds=33};
+            r.tasks.Add(person);r.candidates.Clear();r.gpu.outside.Clear();await Show(r);
+            await Click("[data-nav=queue]");await Click(".job-name");
+            await WaitFor("[data-claim-activity]");
+            Check(await Js("document.querySelector('[data-claim-activity]').innerText.includes('33 / 60')")=="true",
+                "claimed experiment shows the sampling window before means are available");
+            person.claimActivity=new ClaimActivity{available=true,observedSeconds=60,cpuPercent=0.8,gpuPercent=8,ioKBps=73.5};
+            await Show(r);
+            Check(await Js(@"[...document.querySelectorAll('[data-claim-activity] b')].map(b=>b.textContent).join(',')==='0.8%,8%,73.5 KB/s'")=="true",
+                "claim detail receives all three rolling means while open");
+            await Click(".modal-head button");
             r.mode="readonly";r.tasks.Clear();r.candidates=null;r.gpu.outside.Clear();
             r.usage=new UsageReport{today=usage.today,started=usage.today,days=new List<UsageDay>{usage.days[0]}};
             await Show(r);

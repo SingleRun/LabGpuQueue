@@ -110,7 +110,7 @@ export function Device({gpu:g,demo}:{gpu:Gpu|null;demo:boolean}){
     <div className="hero-body">
       <div className="deviceLine"><span className="deviceId" title={g?.pciBusId?'PCI '+g.pciBusId:undefined}><Cpu size={16}/> {demo?'模拟设备':'GPU'}</span>
         <span className={'deviceLive '+(!healthy||(!demo&&load<0)?'unavailable':'')} data-source={show?'windows':undefined} title={show?windowsHint:undefined}><i/>{liveStatus}</span>
-        {show&&<span className="device-average" title="整卡与账号均值使用同一时段的 Windows 引擎数据。">整卡 {windowSeconds} 秒均值 <b>{avg!=null?avg+'%':g.counterWarning&&g.utilizationSource!=='windows'?'—':'采样中'}</b></span>}
+        {show&&<span className="device-average" title="整卡与进程均值均使用 Windows GPU 引擎数据。">整卡 {windowSeconds} 秒均值 <b>{avg!=null?avg+'%':g.counterWarning&&g.utilizationSource!=='windows'?'—':'采样中'}</b></span>}
       </div>
       <h2>{demo?'个人体验队列':healthy?g.name:'GPU 设备'}</h2>
       {demo?<p className="muted hero-note">仅用于验证排队及命令执行，已对实验隐藏 CUDA 设备。</p>:g?.error?<p className="hero-note">{g.error}</p>:

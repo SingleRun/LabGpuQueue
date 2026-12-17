@@ -4,12 +4,15 @@ export type MailView={
   test?:string|null;challenge?:string|null;expires?:string|null;feedback?:string|null;demoCode?:string|null;warning?:string|null
 }
 export type Job = {
+  claimActivity?:{available:boolean; observedSeconds:number; cpuPercent:number|null; gpuPercent:number|null; ioKBps:number|null}|null
   notify?:MailSelection|null;readyDelivery?:string|null;finishDelivery?:string|null
   id:string; name:string; user:string; status:string; submittedAt:string; startedAt:string|null;
   endedAt:string|null; kind:'manual'|'command'; mine:boolean; pid:number|null; program:string|null;
   reason:string|null; exitCode:number|null; readyUntil:string|null; position:number|null; timeLimitMinutes:number|null
 }
 export type ProcessInfo = {
+  processAveragePercent?:number|null
+  gpuType?:'C'|'C+G'|'G'|null
   pid:number; program:string; user:string; sessionId:number; instance:string; attribution:string;
   averagePercent:number|null; observedSeconds:number; candidateReason?:'warming_up'|'below_threshold'|'no_counter'|null
 }
@@ -55,6 +58,7 @@ export const statusName:Record<string,string>={
   timed_out:'已超时',released:'已释放',failed:'失败',interrupted:'已中断'
 }
 export const keyOf=(p:ProcessInfo)=>p.pid+'@'+(p.instance||'')
+export const processKind=(p:ProcessInfo)=>p.gpuType==='C+G'?'混合':p.gpuType==='G'?'图形':'计算'
 export function processes(s:Snapshot) {
   const rows = new Map<string,ProcessInfo>()
   for(const p of [...s.gpu?.outside||[],...s.monitorCandidates||[],...s.candidates||[]]) if(!rows.has(keyOf(p)))rows.set(keyOf(p),p)

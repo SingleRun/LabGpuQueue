@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react'
 import {Activity,ArrowDownToLine,Bot, Check,ChevronLeft,ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock3, Copy, Ellipsis, FileText, History, Inbox, Link2, ListOrdered, Monitor, Pause, Play, Search, SquareTerminal, Trash2, X} from 'lucide-react'
-import {active,bindable,elapsed,inSlot,keyOf,modeLabel,processes,shortName,statusName,time,waiting,type Job,type ProcessInfo,type Snapshot} from './model'
+import {active,bindable,elapsed,inSlot,keyOf,modeLabel,processes,processKind,shortName,statusName,time,waiting,type Job,type ProcessInfo,type Snapshot} from './model'
 
 export type Action=(op:string,job:Job)=>void
 export function Avatar({user}:{user:string}){
@@ -108,26 +108,27 @@ export function Outside({state:s,claim}:{state:Snapshot;claim:(p:ProcessInfo)=>v
     <div className="panel-title"><h2>{local?'持续计算进程':'队列外计算'}</h2>
       <span className="count">{local?sustained.size:rows.length}</span>
       {local&&candidateCount>0&&<span className="subtle">候选 {candidateCount}</span>}
-      <span className="subtle push">{g?.averagePercent!=null&&<>整卡同期 {g.averagePercent}%　·　</>}{g?.windowSeconds||60} 秒账号均值 ≥ {g?.thresholdPercent||10}%</span></div>
-    {rows.length?<table><thead><tr><th>用户</th><th>进程</th><th>PID</th><th>会话</th><th>账号均值</th><th>状态</th>{!local&&<th/>}</tr></thead>
+      <span className="subtle push">{g?.averagePercent!=null&&<>整卡 {g.windowSeconds} 秒均值 {g.averagePercent}%　·　</>}60 秒进程均值 ≥ {g?.thresholdPercent||10}%</span></div>
+    {rows.length?<table><thead><tr><th>用户</th><th>进程</th><th>PID</th><th>会话</th><th>进程均值</th><th>状态</th>{!local&&<th/>}</tr></thead>
     <tbody>{rows.map(p=>{
       const warning=sustained.has(keyOf(p))
       const mine=s.candidates?.some(a=>keyOf(a)===keyOf(p))
       const pending=s.tasks.some(j=>waiting(j)&&j.kind==='manual'&&j.pid===p.pid)
       const hint=p.candidateReason==='no_counter'?'暂时没有可用的进程计数器':
-        p.candidateReason==='below_threshold'?'账号均值尚未达到 '+g?.thresholdPercent+'%':
-        '观察窗口已采集 '+(p.observedSeconds||0)+' / '+(g?.windowSeconds||60)+' 秒'
-      const candidate=!warning&&!pending
+        p.candidateReason==='below_threshold'?'进程均值尚未达到 '+g?.thresholdPercent+'%':
+        '观察窗口已采集 '+(p.observedSeconds||0)+' / 60 秒'
+      const extra=!warning&&!pending&&mine&&(p.gpuType==='C+G'||p.gpuType==='G')
+      const candidate=!warning&&!pending&&!extra
       return <tr key={keyOf(p)} data-process={warning?'sustained':pending?'pending':'candidate'}><td><span className="owner" title={p.user+(p.attribution==='session'?'（按会话推定）':'')}><Avatar user={p.user}/><span className="truncate">{shortName(p.user)}</span></span></td>
         <td title={p.program} className="truncate">{p.program}</td><td>{p.pid}</td><td>{p.sessionId}</td>
         <td>{p.averagePercent==null?'—':p.averagePercent+'%'}</td>
         <td><span title={candidate?hint:undefined} className={'badge '+(warning?(local?'running':'alert'):candidate?'queued':'neutral')}>
-          {warning?(local?'持续计算':'疑似队列外'):pending?'待认领':'候选持续计算进程'}
+          {warning?(local?'持续计算':'疑似队列外'):pending?'待认领':extra?processKind(p)+' · 可认领':'候选持续计算进程'}
         </span></td>
         {!local&&<td>{mine?<button className="link" onClick={()=>claim(p)}>认领进程<ChevronRight size={14}/></button>:'—'}</td>}</tr>
     })}</tbody></table>:<Empty title={g?.error?'GPU 监测不可用':g?.observing?'正在收集计算样本':local?'未检测到持续计算':'暂无队列外计算'}>
-      <p>{g?.error||g?.counterWarning||(g?.observing?'需要完整的 '+g.windowSeconds+' 秒观察窗口，已发现 '+g.observing+' 个候选进程。':'没有达到平均占用阈值的计算进程。')}</p>
+      <p>{g?.error||g?.counterWarning||(g?.observing?'需要完整的 60 秒观察窗口，已发现 '+g.observing+' 个候选进程。':'没有达到平均占用阈值的计算进程。')}</p>
     </Empty>}
-    <div className="table-note"><Activity/>{local?(candidateCount?'悬停候选标签可查看原因。':'本机只读监测，未核对共享队列。'):'仅提示持续计算，不中断外部进程。本人可在达到阈值前认领。'}同一账号的多条进程共用一个均值。</div>
+    <div className="table-note"><Activity/>{local?(candidateCount?'悬停候选标签可查看原因。':'本机只读监测，未核对共享队列。'):'本人单进程最近 60 秒 GPU 均值 ≥ '+(g?.thresholdPercent||10)+'% 才能认领。'}同一账号的进程分别计算。</div>
   </section>
 }

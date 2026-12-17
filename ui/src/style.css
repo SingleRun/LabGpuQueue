@@ -313,6 +313,8 @@ input.mono,pre{font-family:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospa
 .instruction>div{display:flex;gap:9px}
 .instruction>div+div{margin-top:12px}
 .instruction>div b{width:21px;height:21px;display:grid;place-items:center;border-radius:50%;flex:none;font-size:12px;background:var(--tint);color:var(--blue-ink)}
+[data-claim-activity] .details-grid{margin:10px 0}
+[data-claim-activity] p{margin-top:6px}
 .form-error{margin-top:12px;border-radius:9px;padding:9px 12px;font-size:13px;overflow-wrap:anywhere}
 .modal-actions,.detail-actions{margin-top:23px;padding-top:18px;border-top:1px solid var(--line);justify-content:flex-end}
 .modal-actions .btn{padding-inline:20px}

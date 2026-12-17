@@ -121,7 +121,9 @@ namespace LabQueue
             Check(g.temperature==null && g.powerWatts==null,"unavailable telemetry is never displayed as zero");
             var live=Gpu.Parse(xml.Replace("<processes>","<temperature><gpu_temp>47 C</gpu_temp></temperature><gpu_power_readings><instant_power_draw>129.58 W</instant_power_draw></gpu_power_readings><processes>"),null);
             Check(live.temperature==47 && live.powerWatts==130,"temperature and power from the existing GPU sample");
-            Check(g.outside.Count==1 && g.outside[0].pid==999996 && g.utilization==94,"desktop C+G and G excluded");
+            Check(g.outside.Count==1 && g.outside[0].pid==999996 && g.outside[0].gpuType=="C" && g.utilization==94 &&
+                g.graphics.Select(p=>p.gpuType).SequenceEqual(new[]{"C+G","G"}) &&
+                !Common.Json(g).Contains("999998"),"C+G and G are private claim options, not automatic public activity");
             var unavailable=Gpu.Parse(xml.Replace("94 %","N/A"),null);
             Check(unavailable.nvidiaUtilization==null && unavailable.utilization==-1 && g.nvidiaUtilization==94 &&
                 g.utilizationSource=="nvidia","driver fallback is labeled and missing readings remain unknown");
@@ -225,7 +227,7 @@ namespace LabQueue
                 warm.observing==1 && warm.outside.Count==0,"partial rolling windows keep the candidate label");
             warm=Sample(7);warm.outside.Add(Sample(8,"low").outside[0]);warm.outside.Add(Sample(9,"missing").outside[0]);
             var pending=observed.Monitor(warm,Load(7,80,8,4),t.AddSeconds(6));
-            Check(pending.Count==2 && pending[0].candidateReason=="below_threshold" && pending[0].averagePercent==2 &&
+            Check(pending.Count==2 && pending[0].candidateReason=="warming_up" && pending[0].averagePercent==null &&
                 pending[1].candidateReason=="no_counter" && warm.outside.Single().pid==7 && warm.outside[0].candidateReason==null,
                 "confirmed, low-activity and missing-counter PIDs coexist without duplicate classifications");
             for(int i=0;i<20;i++)
@@ -235,7 +237,7 @@ namespace LabQueue
             }
             Check(g.observing==1 && g.averagePercent==null,"full observation window required at startup");
             g=Sample(22);avg.Filter(g,Load(22,30),t.AddSeconds(60));
-            Check(g.outside.Count==1 && g.outside[0].averagePercent==68,"same account across process changes");
+            Check(!g.outside.Any() && g.observing==1,"a new PID never inherits the previous process load");
             g=Sample(23,"other");avg.Filter(g,Load(23,99),t.AddSeconds(63));
             Check(g.outside.Count==0,"one spike and unrelated account do not trigger warning");
             g=Sample(24);avg.Filter(g,null,t.AddSeconds(66));
@@ -248,18 +250,18 @@ namespace LabQueue
             g=Sample(20);timeline.Filter(g,Load(20,0),t.AddSeconds(12));
             Check(g.outside.Count==0 && g.averagePercent==0,"old samples expire and a measured idle GPU is zero");
             var concurrent=new ActivityWindow(6,10);
-            concurrent.Filter(Sample(20),null,t);
+            var baseline=Sample(20);baseline.outside.Add(Sample(21).outside[0]);concurrent.Filter(baseline,null,t);
             var engines=Load(20,38,21,12,99,10);
             engines.Add(20,1,40);engines.Add(21,2,51);
             g=Sample(20);g.outside.Add(Sample(21).outside[0]);
             concurrent.Filter(g,engines,t.AddSeconds(6));
-            Check(g.averagePercent==60 && g.outside.Count==2 && g.outside.All(p=>p.averagePercent==51),
+            Check(g.averagePercent==60 && g.outside.Count==2 && g.outside[0].averagePercent==40 && g.outside[1].averagePercent==51,
                 "add processes on one engine, never add concurrent engines or charge desktop load to a user");
             concurrent.Forget(g.outside[1]);
             g=Sample(20);
             concurrent.Filter(g,Load(20,38,99,22),t.AddSeconds(9));
             Check(g.averagePercent==60 && g.outside.Single().averagePercent==38,
-                "claim removes historical account contributions but preserves whole-card history");
+                "claim preserves other PID and whole-card history");
             var alternating=new ActivityWindow(6,10);
             alternating.Filter(Sample(20),null,t);
             alternating.Filter(Sample(20),Load(20,100),t.AddSeconds(3));
@@ -289,7 +291,7 @@ namespace LabQueue
                         new Outside{pid=66,user="b",instance="other",ownerSid="sid-b"}}},Load(55,12,66,12));
                 status=q.Handle(User("a"),new Request{op="status",activeOnly=true,includeTrend=true});
                 Check(status.trend.Single().gpuUtilization==24 && status.monitorCandidates.Single().pid==55 &&
-                    status.candidates.Single().pid==55 && !status.gpu.outside.Any() &&
+                    !status.candidates.Any() && !status.gpu.outside.Any() &&
                     q.Handle(User("c"),new Request{op="status"}).monitorCandidates.Count==0,
                     "service trend is opt-in and unconfirmed lists retain caller ownership");
             }
@@ -349,14 +351,88 @@ namespace LabQueue
         {
             var card=Gpu.Simulation();card.outside.Add(p);return card;
         }
+        static Card Warm(Scheduler q,Outside p,int percent=10)
+        {
+            Card card=null;
+            for(int t=0;t<=60;t+=3)
+            {
+                card=Gpu.Simulation();
+                if(p.gpuType=="G" || p.gpuType=="C+G")card.graphics.Add(p);
+                else card.outside.Add(p);
+                q.ObserveAt(card,Load(p.pid,percent),t*TimeSpan.TicksPerSecond);
+            }
+            return card;
+        }
         static Request Adopt(Outside p,string id=null)
         {
             return new Request{op="adopt",pid=p.pid,instance=p.instance,id=id,name=id==null?"Notebook":null};
+        }
+        static ClaimWindow FixedWindow(long cpuTicks,double gpu,long bytes)
+        {
+            var window=new ClaimWindow();
+            for(int n=0;n<=6;n++)window.Add("one",n*10*TimeSpan.TicksPerSecond,cpuTicks*n/6,bytes*n/6,gpu);
+            return window;
+        }
+        static void IdleMeans()
+        {
+            const long sec=TimeSpan.TicksPerSecond;
+            var w=new ClaimWindow();
+            w.Add("one",0,0,0,0);
+            w.Add("one",2*sec,2*sec,5500000,100);
+            foreach(int n in new[]{12,23,35,47,59})w.Add("one",n*sec,2*sec,5500000,0);
+            Check(w.Current.observedSeconds==59 && w.Current.gpuPercent==null && !w.Complete,
+                "no release before 60 seconds of complete data");
+            w.Add("one",60*sec,2*sec,5500000,0);
+            Check(w.Complete && w.Current.cpuPercent==3.333 && w.Current.gpuPercent==3.333 && w.Current.ioKBps==91.667,
+                "one busy burst does not veto time-weighted means over irregular intervals");
+            w.Add("one",61*sec,2*sec,5500000,0);
+            Check(w.Complete && w.Current.cpuPercent==1.667 && w.Current.gpuPercent==1.667 && w.Current.ioKBps==45.833,
+                "rolling window prorates the oldest partial interval for all three metrics");
+            w.Add("one",64*sec,2*sec,5500000,0);
+            Check(w.Complete && w.Current.cpuPercent==0 && w.Current.gpuPercent==0 && w.Current.ioKBps==0,
+                "expired burst leaves all means at measured zero");
+            Check(!FixedWindow(3*sec,0,0).Complete && !FixedWindow(0,5,0).Complete &&
+                !FixedWindow(0,0,6000000).Complete,"equality with any single threshold keeps the claim");
+            Check(FixedWindow(3*sec-1,4.99999,5999999).Complete,"compare unrounded values, CPU relative to one core and decimal KB");
+            Check(FixedWindow(120*sec,0,0).Current.cpuPercent==200,"two busy logical processors count as 200 percent");
+            w.Add("one",80*sec,2*sec,5500000,0);
+            Check(!w.Complete && w.Current.observedSeconds==0,"monitor interruptions discard stale history");
+            w.Add("one",83*sec,1,1,0);
+            Check(!w.Complete && w.Current.observedSeconds==0,"counter rollback starts a new baseline");
+            w.Add("two",86*sec,1,1,0);
+            Check(!w.Complete && w.Current.observedSeconds==0,"changing devices starts a new window");
+            w.Reset();
+            Check(!w.Current.available && !w.Complete,"missing counters are not zero activity");
         }
         static void Recognition(string root)
         {
             var me=User("me");me.Sid=Common.Sid;
             var other=User("other");other.Admin=true;
+            using(var probe=new Scheduler(Path.Combine(root,"eligibility"),new Options{thresholdPercent=20,windowSeconds=6}))
+            {
+                var hot=new Outside{pid=11,instance="one",ownerSid=me.Sid,user="me",gpuType="C"};
+                var cool=new Outside{pid=12,instance="two",ownerSid=me.Sid,user="me",gpuType="C"};
+                Action<int,double> observe=(t,value)=>{
+                    var sample=WithProcess(hot);sample.outside.Add(cool);
+                    var loads=Load(12,1);loads.Add(11,0,value);
+                    probe.ObserveAt(sample,loads,t*TimeSpan.TicksPerSecond);
+                };
+                foreach(int t in new[]{0,12,25,39,50,59})observe(t,t==12?100:0);
+                Check(!Op(probe,me,"status").candidates.Any() && !Op(probe,me,"status").gpu.outside.Any(),"59 seconds cannot qualify even with a shorter alert window");
+                observe(60,0);
+                Check(Op(probe,me,"status").candidates.Single().pid==11 && hot.processAveragePercent==20 && Op(probe,me,"status").gpu.outside.Single().pid==11 &&
+                    probe.Handle(me,Adopt(cool)).code=="not_candidate","weighted burst qualifies only its own PID at the configured threshold");
+                observe(61,0);
+                Check(!Op(probe,me,"status").candidates.Any() && !Op(probe,me,"status").gpu.outside.Any(),"rolling cutoff removes the expired part of a burst");
+                Warm(probe,hot,30);hot.instance="new";observe(63,100);
+                Check(!hot.processAveragePercent.HasValue,"PID reuse discards previous load");
+                Warm(probe,hot,30);var partial=Load(11,100);partial.incomplete.Add(11);
+                probe.ObserveAt(WithProcess(hot),partial,63*TimeSpan.TicksPerSecond);observe(66,100);
+                Check(!hot.processAveragePercent.HasValue,"partial samples invalidate prior eligibility");
+                Warm(probe,hot,30);var changed=WithProcess(hot);changed.uuid="another";
+                probe.ObserveAt(changed,Load(11,100),63*TimeSpan.TicksPerSecond);
+                Check(!hot.processAveragePercent.HasValue,"a different GPU starts a new qualification window");
+            }
             string dir=Path.Combine(root,"adopt");
             var cfg=new Options();
             using(var child=Process.Start(new ProcessStartInfo(Common.Exe,"job-child") {UseShellExecute=false,CreateNoWindow=true}))
@@ -367,29 +443,70 @@ namespace LabQueue
                 Check(!Common.Json(p).Contains(me.Sid),"internal owner SID is not serialized");
                 Check(Native.Watch(p.pid,other.Sid,p.instance)==null && Native.Watch(p.pid,me.Sid,"wrong")==null,
                     "native watch rejects another SID and reused PID");
+                using(var q=new Scheduler(Path.Combine(root,"idle-claim"),cfg))
+                {
+                    var card=Gpu.Simulation();
+                    p.gpuType="C+G";card.graphics.Add(p);
+                    q.Observe(card,Load(p.pid,0));
+                    Warm(q,p,9);
+                    Check(!Op(q,me,"status").candidates.Any() && q.Handle(me,Adopt(p)).code=="not_candidate",
+                        "a low-load mixed process cannot bypass eligibility by direct request");
+                    Warm(q,p);
+                    Check(Op(q,me,"status").candidates.Single().gpuType=="C+G" &&
+                        !Op(q,other,"status").candidates.Any() && Op(q,other,"status").gpu.outside.Single().pid==p.pid && !Op(q,me,"status").monitorCandidates.Any(),
+                        "mixed process at the exact 60-second threshold is claimable by its verified owner only");
+                    var j=q.Handle(me,Adopt(p)).task;
+                    var next=q.Handle(other,Manual("next")).task;
+                    q.Observe(Gpu.Simulation(),Load(p.pid,0));
+                    Check(Op(q,me,"get",j.id).task.claimActivity.available && Op(q,other,"get",j.id).task.claimActivity==null,
+                        "live Windows CPU and IO counters are available only to the owner");
+                    var bad=Load(p.pid,0);bad.incomplete.Add(p.pid);
+                    q.Observe(Gpu.Simulation(),bad);
+                    Check(!q.Running.claim.Current.available,"partial GPU counter resets progress");
+                    q.Observe(Gpu.Simulation(),Load(p.pid+1,0));
+                    Check(!q.Running.claim.Current.available,"another process does not supply a missing GPU counter");
+                    q.Running.claim=FixedWindow(0,5,0);q.Tick();
+                    Check(q.Running.id==j.id,"busy claim remains running despite a waiting user");
+                    q.Running.claim=FixedWindow(0,0,0);q.Tick();
+                    var done=Op(q,me,"get",j.id).task;
+                    Check(done.status=="released" && done.reason.Contains("60") && done.exitCode==null && done.claimActivity==null &&
+                        !child.HasExited && q.Running.id==next.id && q.Running.status=="ready",
+                        "idle release preserves the external program and dispatches the next user without a countdown");
+                    p.gpuType="G";Warm(q,p,0);
+                    Check(!Op(q,me,"status").gpu.outside.Any(),"idle graphics generates no warning");
+                    Check(q.Handle(me,Adopt(p)).code=="not_candidate","idle graphics cannot be claimed");
+                    Warm(q,p);
+                    Check(Op(q,other,"status").gpu.outside.Single().pid==p.pid,"eligible PID is also visible to others as outside");
+                    var pending=q.Handle(me,Adopt(p)).task;
+                    Check(pending.status=="queued" && pending.claimActivity==null,"graphics PID can queue without accumulating pre-claim idle time");
+                    Op(q,other,"cancel",next.id);q.Tick();
+                    Check(q.Running.id==pending.id && !q.Running.claim.Current.available && !q.Running.claim.Complete,
+                        "reclaiming the same PID always starts a fresh window");
+                    p.gpuType="C";
+                }
                 string id;
                 using(var q=new Scheduler(dir,cfg))
                 {
-                    var card=WithProcess(p);q.Observe(card);
+                    var card=Warm(q,p);
                     Check(Op(q,me,"status").candidates.Count==1 && Op(q,other,"status").candidates.Count==0 &&
-                        card.outside.Count==0,"verified candidates are private and available before the warning threshold");
+                        card.outside.Single().pid==p.pid,"alerts are shared and claim rights are private");
                     Check(q.Handle(other,Adopt(p)).code=="not_candidate","administrator cannot claim another account's GPU process");
                     var bad=Adopt(p);bad.instance="old";
                     Check(q.Handle(me,bad).code=="not_candidate","stale selection fails without creating a reservation");
                     card.sampledAt=DateTime.UtcNow.AddMinutes(-3).ToString("o");
                     Check(q.Handle(me,Adopt(p)).code=="gpu_error","stale samples cannot authorize claims");
-                    card.sampledAt=Common.Now();card.outside.Add(p);
+                    card.sampledAt=Common.Now();
                     var j=q.Handle(me,Adopt(p)).task;id=j.id;
                     Check(j.status=="running" && j.pid==p.pid && j.Manual && j.terminalPid==null,"idle queue adopts a live process without launching a worker");
                     Check(Op(q,me,"status").gpu.outside.Count==0 && Op(q,me,"status").candidates.Count==0,"adoption immediately clears its warning and candidate");
-                    q.Observe(WithProcess(p));
+                    Warm(q,p);
                     Check(Op(q,me,"status").candidates.Count==0,"bound process remains excluded on subsequent samples");
                 }
                 using(var q=new Scheduler(dir,cfg))
                 {
                     Check(!child.HasExited && q.Running.id==id,"service restart reattaches to the same external process without killing it");
                     Check(Op(q,other,"cancel",id).ok && !child.HasExited,"cancelling a claim never terminates the external process");
-                    var card=WithProcess(p);q.Observe(card);card.outside.Add(p);
+                    var card=Warm(q,p);
                     Op(q,other,"pause");
                     var deferred=q.Handle(me,Adopt(p)).task;
                     Check(deferred.status=="queued" && Op(q,me,"status").candidates.Count==0,
@@ -397,8 +514,9 @@ namespace LabQueue
                     q.Observe(Gpu.Simulation());
                     Check(Op(q,me,"get",deferred.id).task.status=="queued","missing GPU sample does not cancel a live pending process");
                     Op(q,me,"cancel",deferred.id);Op(q,other,"resume");
-                    card=WithProcess(p);q.Observe(card);card.outside.Add(p);
+                    card=Warm(q,p);
                     var front=q.Handle(other,Manual("first")).task;
+                    Check(Op(q,other,"status").gpu.outside.Single().pid==p.pid,"eligible PID is also visible to others as outside");
                     var pending=q.Handle(me,Adopt(p)).task;
                     Check(pending.position==2 && q.Running==null && Op(q,me,"status").gpu.outside.Count==1,
                           "a busy queue accepts a claim in order and leaves outside warnings visible");
@@ -408,12 +526,12 @@ namespace LabQueue
                     Check(q.Running.id==pending.id && q.Running.pid==p.pid && Op(q,me,"status").gpu.outside.Count==0,"automatic adoption when the claimant's turn arrives");
                     Op(q,me,"finish",pending.id);
                     Check(!child.HasExited && q.Running==null,"manual release leaves a Notebook kernel alive");
-                    q.Observe(WithProcess(p));
+                    Warm(q,p);
                     var unbound=q.Handle(me,Manual("confirm and attach")).task;
                     q.Tick();Op(q,me,"start",unbound.id);
                     var confirmed=q.Handle(me,Adopt(p,unbound.id));
                     Check(confirmed.ok && !confirmed.task.timeLimitMinutes.HasValue,"later process binding restores the original unlimited runtime");
-                    Op(q,me,"finish",unbound.id);q.Observe(WithProcess(p));
+                    Op(q,me,"finish",unbound.id);Warm(q,p);
                     var manual=q.Handle(me,Manual("attach")).task;
                     q.Tick();
                     var bind=q.Handle(me,Adopt(p,manual.id));
@@ -422,7 +540,7 @@ namespace LabQueue
                     var queuedDir=Path.Combine(root,"waiting-exit");
                     using(var pendingQueue=new Scheduler(queuedDir,cfg))
                     {
-                        pendingQueue.Observe(WithProcess(p));Op(pendingQueue,other,"pause");
+                        Warm(pendingQueue,p);Op(pendingQueue,other,"pause");
                         var waiting=pendingQueue.Handle(me,Adopt(p)).task;
                         child.Kill();child.WaitForExit();q.Tick();
                         pendingQueue.Observe(Gpu.Simulation());
@@ -430,7 +548,7 @@ namespace LabQueue
                             "exit during a long wait releases the waiting quota even while dispatch is paused");
                     }
                     Check(q.Running==null && Op(q,me,"get",manual.id).task.status=="released","process exit automatically releases the slot");
-                    q.Observe(WithProcess(p));
+                    Warm(q,p);
                     Check(q.Handle(me,Adopt(p)).code=="process_changed","dead GPU process cannot be claimed");
                 }
             }
@@ -570,7 +688,7 @@ namespace LabQueue
             Directory.CreateDirectory(temp);
             try
             {
-                SharedPipeAccess();Fairness(temp); Metrics(temp); Arguments(); Adjust(temp); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
+                SharedPipeAccess();Fairness(temp); Metrics(temp); Arguments(); Adjust(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
                 UpdateTests(temp);
                 Console.WriteLine("{0} checks passed.",checks);return 0;
             }

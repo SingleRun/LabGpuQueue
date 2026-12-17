@@ -41,7 +41,7 @@ args = ["mcp"]
 
 **安装前试用**　先打开解压目录里的 `Demo.cmd`，保持体验调度器运行。使用独立的服务名 `lab_gpu_queue_demo`，将 `command` 改为同一目录下 `dist\gpuq.exe` 的绝对路径，将 `args` 改为 `["--demo","mcp"]`。体验队列仅供 CPU 自检，支持测试自动命令与手动确认，真实进程认领需要正式服务。不要把 `--demo` 用于正式实验。
 
-读取 `gpu_status` 时，优先使用 `gpu.gpuUtilization` 对应看板的 **GPU 利用率**（任务管理器最忙引擎），缺少计数器时为 `null`。兼容字段 `gpu.utilization` 的来源由 `gpu.utilizationSource` 标明，可能是 `windows` 或 `nvidia`。`gpu.utilizationSeconds` 提供 Windows 实际采样秒数，桌面另有约 1 秒的实时读数。比较账号负载时，使用 `gpu.averagePercent` 和 `gpu.outside[].averagePercent`，两者都覆盖 `gpu.windowSeconds`。均值为空表示尚未获得完整窗口，同一账号多行只能计算一次。`gpu.nvidiaUtilization` 保留驱动原始读数。
+读取 `gpu_status` 时，优先使用 `gpu.gpuUtilization` 对应看板的 **GPU 利用率**（任务管理器最忙引擎），缺少计数器时为 `null`。兼容字段 `gpu.utilization` 的来源由 `gpu.utilizationSource` 标明，可能是 `windows` 或 `nvidia`。`gpu.utilizationSeconds` 提供 Windows 实际采样秒数，桌面另有约 1 秒的实时读数。`gpu.averagePercent` 是整卡 `gpu.windowSeconds` 秒均值，`gpu.outside[].averagePercent` 是单进程最近 60 秒均值。同账号不同 PID 独立判断。`gpu.nvidiaUtilization` 保留驱动原始读数。
 
 客户端重新加载后，先调用 `gpu_status` 并核对 `mode` 和 `user`。`service` 为共享队列，`demo` 为独立体验。未安装服务时，`gpu_status` 和 `gpu_monitor` 返回 `readonly`，只能监测，不能排队或认领。服务已安装但无法连接时，`unavailable` 表示对应调度器尚未连接。仅凭工具列表可见，无法判定调度器已就绪。
 
@@ -115,7 +115,7 @@ MCP 1.2.0 的 `gpu_submit` 和新建认领的 `gpu_claim` 支持以下参数。�
 | `smClockMHz`、`memoryClockMHz` | SM 频率和显存频率（MHz） |
 
 - `samples` 只有整卡读数，按时间升序排列。服务模式复用共享采样，约每 3 秒一个快照。只读模式使用当前 MCP 连接自己的采样窗口，从首次调用 `gpu_status` 或 `gpu_monitor` 开始，连续约 75 秒未查询或断开连接后释放。保持同一连接再次调用即可读取后续采样。体验模式返回空数组。桌面前台另有秒级读数，比较时应对齐时间区间。
-- `sustained` 是当前达到条件的进程，对应 `gpu_status.gpu.outside`。`monitorCandidates` 是候选持续计算进程，`candidateReason` 分别用 `warming_up`、`no_counter`、`below_threshold` 表示观察窗口未满、计数器缺失、均值低于阈值。候选不构成告警。只读模式未核对共享队列。共享模式仅列出本人可认领进程中尚未达到阈值的候选。
+- `sustained` 是当前达到条件的进程，对应 `gpu_status.gpu.outside`。`monitorCandidates` 是候选持续计算进程，`candidateReason` 分别用 `warming_up`、`no_counter`、`below_threshold` 表示观察窗口未满、计数器缺失、均值低于阈值。候选不构成告警。只读模式未核对共享队列。共享模式仅列出本人尚未达标的纯计算候选。
 - 仅 `gpu_status.candidates` 用于认领。不要根据监测候选猜测权限。更新软件后，重新连接 MCP 客户端以获取新工具，正式环境请同步更新服务。
 
 ### Agent 执行流程
@@ -199,7 +199,11 @@ $result.task
 
 读取 `status --json` 的 `candidates`，从中核对用户指定的程序、会话、`pid` 与 `instance`。传递原样的 `instance` 字符串可以避免误选复用的 PID。不要用其他用户的进程或猜测进程号。服务还会独立复核 Windows 令牌和进程创建时间。手动任务一次绑定一个进程。只在确认用户意图后执行认领、移动、暂停或释放。
 
-如果已有手动任务，使用 `--job` 绑定到原编号。直接认领遇到繁忙队列时返回 `queued`，轮到时自动绑定。不要反复提交。绑定进程退出后自动释放。Notebook 等常驻内核完成计算后请按用户要求执行 `finish`。名额释放与外部程序的实验成败分开记录。自行启动的实验在原应用查看输出。
+如果已有手动任务，使用 `--job` 绑定到原编号。直接认领遇到繁忙队列时返回 `queued`，轮到时自动绑定。不要反复提交。`gpu_status.candidates` 中的 `gpuType` 包括计算 `C`、混合 `C+G` 和图形 `G`。三类均须采满 60 秒，单进程 GPU 时间加权均值 `processAveragePercent` ≥ `gpu.thresholdPercent`（默认 10%）。队列外告警和认领使用相同的进程名单，`averagePercent` 为进程均值的显示值。请和用户确认实际计算的 PID 后再认领。
+
+认领生效后，`gpu_get` 和 `gpu_status.tasks` 为本人提供 `claimActivity`。当 `available=false` 时等待有效计数器。`observedSeconds` 达到 60 后才返回按时间加权的 `cpuPercent`、`gpuPercent` 和 `ioKBps`。当该 PID 最近 60 秒的均值同时满足单核 CPU < 5%、GPU < 5%、进程读写合计 < 100 KB/s（十进制）时，或进程退出时，自动释放名额。缺测会重新积累窗口。不要根据整卡负载、子进程或窗口未满时的空值自行执行 `finish`。
+
+收到 `released` 时报告 `reason`，不得推断实验成功、关闭外部程序或重复释放。命令任务和未绑定进程的手动任务不应用空闲判定。自行启动的实验在原应用查看输出。
 
 ## 查询当前 Windows 账号的个人用量
 
