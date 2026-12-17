@@ -1,0 +1,408 @@
+using System;
+using System.IO;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Collections.Generic;
+using Microsoft.Web.WebView2.Core;
+
+namespace LabQueue
+{
+    internal partial class BoardSync
+    {
+        static string directory;
+        [DllImport("user32.dll")]
+        static extern bool PrintWindow(IntPtr hwnd,IntPtr dc,uint flags);
+        static void SaveWindow(string file)
+        {
+            using(var bitmap=new Bitmap(form.Width,form.Height,System.Drawing.Imaging.PixelFormat.Format24bppRgb)){
+                using(var graphics=Graphics.FromImage(bitmap)){
+                    var dc=graphics.GetHdc();
+                    try {
+                        if(!PrintWindow(form.Handle,dc,2))throw new Exception("Cannot capture full board window");
+                    }finally{graphics.ReleaseHdc(dc);}
+                }
+                bitmap.Save(Path.Combine(directory,file+".png"),System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+        static string Key(DateTime d){return d.ToString("yyyy-MM-dd");}
+        static async Task Show(Reply r)
+        {
+            Core.PostWebMessageAsJson(json.Serialize(new {type="snapshot",data=r}));
+            await Task.Delay(230);
+        }
+        static async Task Save(string file)
+        {
+            await Js("document.querySelector('.toast button')?.click();document.activeElement?.blur()");
+            await Task.Delay(320);
+            using(var target=File.Create(Path.Combine(directory,file+".png"))){
+                await Core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,target);
+            }
+            Console.WriteLine("Captured "+file+" "+await Js("[innerWidth,innerHeight,document.querySelector('main').scrollWidth,document.querySelector('main').clientWidth]"));
+        }
+        static async Task Render(string output)
+        {
+            directory=Directory.CreateDirectory(output).FullName;
+            ((Timer)typeof(Board).GetField("tick",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(form)).Stop();
+            await Task.Delay(450);
+            // Exercise navigation without requesting real snapshots over the demo pipe.
+            var receive=typeof(Board).GetMethod("Receive",BindingFlags.Instance|BindingFlags.NonPublic);
+            var handler=(EventHandler<CoreWebView2WebMessageReceivedEventArgs>)Delegate.CreateDelegate(
+                typeof(EventHandler<CoreWebView2WebMessageReceivedEventArgs>),form,receive);
+            Core.WebMessageReceived-=handler;
+            const string launcher=@"C:\Program Files\LabGpuQueue\gpuq.exe";
+            Core.PostWebMessageAsJson(json.Serialize(new {type="init",usageFirst=false,cwd=@"D:\Experiments\vision",machine="GPU-LAB-01",user="chen",demo=false,mcpPath=launcher}));
+            var r=new Reply{mode="service",user="LAB\\chen",admin=true,tasks=new List<TaskInfo>(),
+              gpu=new Card{name="NVIDIA GeForce RTX 4090",uuid="GPU-test",totalMiB=24564,usedMiB=10860,utilization=78,
+                nvidiaUtilization=34,utilizationSource="windows",utilizationSeconds=3,averagePercent=84.6,
+                temperature=63,powerWatts=286,windowSeconds=60,thresholdPercent=10}};
+            var now=DateTime.UtcNow;
+            string[] names={"图像检索 · 基线模型复现","目标检测 · 输入分辨率消融","多模态对齐 · 第二轮训练","语义分割 · 验证集推理"};
+            for(int i=0;i<4;i++)
+                r.tasks.Add(new TaskInfo {kind=i==2?"manual":"command",id="e2344577a12f332"+i,name=names[i],user="LAB\\"+new[]{"chen","lin_x","yuting","zhang"}[i],
+                    status=i==0?"running":"queued",mine=i==0,position=i==0?(int?)null:i,
+                    submittedAt=now.AddMinutes(-126+i*25).ToString("o"),startedAt=i==0?now.AddMinutes(-94).ToString("o"):null});
+            var usage=new UsageReport{today=Key(now.AddHours(8)),started=Key(now.AddHours(8).AddDays(-520))};
+            var rand=new Random(1221);
+            for(int i=0;i<520;i++)
+            {
+                var day=now.AddHours(8).Date.AddDays(-i);
+                int weekday=(int)day.DayOfWeek;
+                bool weekend=weekday==6 || weekday==0;
+                bool vacation=(i>=136 && i<=153) || (i>=244 && i<=252);
+                if(i!=0 && (rand.NextDouble()<(weekend?.7:.26) || vacation)) continue;
+                double active=i==0?5721:Math.Round(125+Math.Pow(rand.NextDouble(),1.65)*42000);
+                usage.days.Add(new UsageDay{date=Key(day),activeSeconds=active,queueSeconds=active+rand.Next(240,2900)});
+            }
+            r.usage=usage;
+            r.mail=new MailView{enabled=true,bound=true,address="chen***@example.edu",sender="lab@bjut.edu.cn"};
+            await Show(r);
+            await WaitFor("[data-mode=service] .jobs-table");
+            Check(await Js("document.querySelector('[data-metric=gpu] strong').textContent==='78%' && document.querySelector('.device-average').textContent.includes('84.6%')")=="true",
+                "board shows Windows card load and a separately labeled rolling mean");
+            Check(await Js("!document.querySelector('[data-metric=nvidia]') && document.querySelector('[data-metric=gpu] label').innerText==='GPU 利用率' && document.querySelector('[data-metric=gpu]').title.includes('任务管理器')")=="true",
+                "primary GPU metric is labeled clearly and explains its engine source");
+            Core.PostWebMessageAsJson(json.Serialize(new {type="meter",uuid="GPU-test",at=DateTime.UtcNow.ToString("o"),load=92}));
+            await Wait("document.querySelector('[data-metric=gpu] strong').textContent==='92%'");
+            r.gpu.nvidiaUtilization=58;
+            await Show(r);
+            Check(await Js("document.querySelector('[data-metric=gpu] strong').textContent==='92%' && document.querySelector('.deviceLive').textContent.includes('近 1 秒')")=="true",
+                "full queue refresh does not replace a fresh one-second reading");
+            await Click("[data-nav=performance]");
+            Check(await Js("document.querySelector('[data-metric=nvidia] strong').textContent==='58%' && document.querySelector('[data-metric=nvidia]').title.includes('GPU-Util')")=="true",
+                "NVIDIA GPU-Util is available on the performance page");
+            await Click("[data-nav=queue]");
+            await Save("dark");
+            var normalSize=form.ClientSize;
+            form.Size=form.MinimumSize;
+            await Save("board-small");
+            Check(await Js(@"(()=>{const m=document.querySelector('.metrics'), cols=[...m.children];
+                return cols.length===4 && m.scrollWidth<=m.clientWidth+1 && cols.every(c=>
+                    c.scrollWidth<=c.clientWidth+1 && c.offsetTop===cols[0].offsetTop)})()")=="true",
+                "all four GPU readings fit side by side at minimum window size");
+            form.ClientSize=normalSize;
+            await Click("[aria-label=浅色模式]");
+            await Save("board");
+            await Click("[aria-label=深色模式]");
+            r.admin=false;await Show(r);
+            await Click("[data-action=open-agent]");
+            await WaitFor("[data-page=agent] [data-guide=config]");
+            Check(await Js(@"document.querySelector('[data-guide=config]').textContent==="+json.Serialize("codex mcp add lab_gpu_queue -- '"+launcher+"' mcp")+@" &&
+                document.querySelector('.agent-check').textContent.includes('service') && document.querySelector('.agent-check').textContent.includes('LAB\\chen') &&
+                document.querySelectorAll('.agent-tools dt').length===10 && !document.querySelector('[data-nav=updates]')")=="true",
+                "ordinary users can discover the MCP guide with launcher path, expected identity and all shared tools");
+            await TextButton(".agent-topics button","提交并等待");
+            await Save("agent");
+            string copied=null;
+            EventHandler<CoreWebView2WebMessageReceivedEventArgs> copyGuide=(sender,args)=>{
+                var packet=json.Deserialize<DesktopAction>(args.WebMessageAsJson);
+                if(packet.op!="copy-guide")return;
+                copied=packet.guideText;
+                Core.PostWebMessageAsJson(json.Serialize(new {type="reply",seq=packet.seq,data=new Reply()}));
+            };
+            Core.WebMessageReceived+=copyGuide;
+            try{
+                foreach(var item in new[]{"config","verify","example"}){
+                    copied=null;
+                    await Click("[data-copy="+item+"]");
+                    await WaitFor(".toast");
+                    Check(!String.IsNullOrEmpty(copied) && copied==json.Deserialize<string>(await Js("document.querySelector('[data-guide="+item+"]').textContent")),
+                        "Agent copy action matches displayed "+item+" without touching the system clipboard");
+                    await Click(".toast button");
+                }
+                Check(copied.Contains("gpu_submit") && copied.Contains("gpu_wait") && copied.Contains("原编号"),"Agent prompt explains how to wait without duplicate submission");
+                await Click("[data-format=toml]");
+                Check(await Js("document.querySelector('[data-guide=config]').textContent.startsWith('[mcp_servers.lab_gpu_queue]')")=="true","Codex config tab offers TOML");
+                await Click("[data-format=json]");
+                await Click("[data-copy=config]");
+                Check(await Js(@"(()=>{const c=JSON.parse(document.querySelector('[data-guide=config]').textContent).mcpServers.lab_gpu_queue;
+                    return c.command==="+json.Serialize(launcher)+@" && c.args.join(' ')==='mcp'})()")=="true" &&
+                    copied==json.Deserialize<string>(await Js("document.querySelector('[data-guide=config]').textContent")),
+                    "JSON configuration copies the fixed shared launcher with the mcp argument");
+            }finally{Core.WebMessageReceived-=copyGuide;}
+            await Click("[aria-label=浅色模式]");
+            form.Size=form.MinimumSize;
+            await Save("agent-small");
+            Check(await Js(@"(()=>{const el=document.querySelector('[data-guide=config]'),s=getComputedStyle(el);
+                return s.backgroundColor==='rgba(0, 0, 0, 0)' && el.scrollHeight<=el.clientHeight+1})()")=="true",
+                "light mode shows the entire MCP configuration on the theme background");
+            await Click(".agent-tools summary");
+            Check(await Js(@"[...document.querySelectorAll('main,aside,.agent-step,.agent-snippet,.agent-tools,.agent-topics,.agent-heading,header')].every(c=>c.scrollWidth<=c.clientWidth+1)")=="true",
+                "Agent guide, copy controls and expanded tools fit the smallest desktop width");
+            form.ClientSize=normalSize;
+            await Click("[aria-label=深色模式]");
+            await Click("[data-nav=queue]");
+            r.admin=true;
+            var colors=new HashSet<string>();
+            foreach(int temp in new[]{36,70,85}){
+                r.gpu.temperature=temp;r.gpu.powerWatts=temp==36?45:300;
+                await Show(r);
+                await WaitFor(".chip[data-step='"+(temp==36?0:temp==70?15:30)+"']");
+                colors.Add(await Js("document.querySelector('#face stop:nth-child(2)').getAttribute('stop-color')"));
+                await Save("chip-"+temp);
+            }
+            Check(colors.Count==3,"cool, warm and hot readings use three distinct SVG face colors");
+            if(Environment.GetEnvironmentVariable("GPUQ_CHIP_BENCH")=="1")await MeasureChip(r);
+            r.gpu.temperature=63;r.gpu.powerWatts=286;
+            await Show(r);
+            await Click("nav [data-action=mail]");
+            await Save("mail-personal");
+            await TextButton(".mail-tabs button","全局发件邮箱");
+            await Save("mail-admin");
+            Check(await Js("document.querySelector('[name=mailSecret]').type==='password' && document.querySelector('[name=mailSecret]').value===''")=="true",
+                "administrator can set but cannot retrieve the private SMTP credential");
+            await Click(".modal-head button");
+            await Click("[data-action=submit]");
+            await Fill("name","图像分类 · 第一轮消融");
+            await Fill("command",@"D:\Anaconda3\python.exe train.py --epochs 20");
+            await Click("[name=notify-finish]");
+            await Save("submit");
+            Check(await Js("document.querySelector('dialog').scrollWidth<=document.querySelector('dialog').clientWidth && !document.querySelector('[name=notify-cancelled]').checked")=="true",
+                "mail checklist fits the submit dialog");
+            await Click("[name=notify-ready]");
+            await TextButton(".modes button","自行启动");
+            await Save("manual");
+            await Click(".modal-head button");
+            await Click("[data-nav=usage]");
+            await Save("usage");
+            var size=form.ClientSize;
+            form.Size=form.MinimumSize;
+            await TextButton(".heat .segments button","队列占用");
+            await Save("usage-small");
+            form.ClientSize=size;
+            await TextButton(".heat .segments button","GPU 活跃");
+            r.usage=new UsageReport {today=usage.today,started=usage.today};
+            await Show(r);
+            await Save("usage-empty");
+            r.usage=usage;
+            await Click("[data-nav=queue]");
+            r.gpu.outside.Add(new Outside {user="LAB\\wang",program="python.exe",pid=9876,averagePercent=25.8,observedSeconds=60,sessionId=4});
+            await Show(r);
+            await Save("warning");
+            var person=r.tasks[1];
+            person.mine=true;r.tasks[0].mine=false;
+            r.user=person.user;
+            await Show(r);
+            await Click("[data-menu='"+person.id+"']");
+            await Save("waiting");
+            await Js("window.dispatchEvent(new Event('resize'))");
+            r.tasks.RemoveAt(0);r.gpu.outside.Clear();
+            person.kind="manual";person.status="ready";person.position=null;
+            person.readyUntil=now.AddMinutes(10).ToString("o");
+            r.tasks[1].position=1;r.tasks[2].position=2;
+            await Show(r);await Save("ready");
+            var candidate=new Outside {user=r.user,program="python.exe",pid=24680,averagePercent=31.4,observedSeconds=60,sessionId=3,instance="abcd",attribution="token"};
+            r.candidates=new List<Outside>{candidate};
+            r.gpu.outside.Add(candidate);
+            await Show(r);
+            await Click("[data-nav=outside]");
+            await Save("outside");
+            await Click(".outside .link");
+            await Save("claim");
+            await Click(".modal-head button");
+            // A new claim has an editable name, unlike the existing reservation above.
+            r.tasks.Clear();await Show(r);
+            await Click(".outside .link");
+            await Fill("minutes","45");
+            await Click("[name=notify-ready]");
+            await CheckEditor("name","去均值 Charbonnier训练");
+            await Show(r);
+            Check(await Js(@"document.querySelector('dialog[open] [name=name]')?.value==='去均值 Charbonnier训练' &&
+                document.querySelector('[name=minutes]').value==='45' && document.querySelector('[name=notify-ready]').checked &&
+                document.querySelector('[name=candidate]').value==='24680@abcd' && !document.querySelector('dialog [type=submit]').disabled")=="true",
+                "refresh preserves the edited claim name, selected process, time limit and email reminder");
+            await Click("dialog .modal-head [aria-label=关闭]");
+            Check(await Js("!document.querySelector('dialog') && !!document.querySelector('[data-page=outside]')")=="true" && form.Visible,
+                "the claim close button dismisses just the dialog");
+            r.mode="readonly";r.tasks.Clear();r.candidates=null;r.gpu.outside.Clear();
+            r.usage=new UsageReport{today=usage.today,started=usage.today,days=new List<UsageDay>{usage.days[0]}};
+            await Show(r);
+            await Click("[data-nav=agent]");
+            await Show(r);
+            Check(await Js(@"document.querySelector('.app').dataset.page==='agent' &&
+                [...document.querySelectorAll('.agent-tools dt')].map(c=>c.textContent).join(',')==='gpu_status,gpu_monitor' &&
+                !document.querySelector('.agent-guide').textContent.includes('gpu_submit')")=="true",
+                "read-only dashboard retains the Agent page across refresh and offers only monitoring tools");
+            await Click("[data-nav=usage]");
+            await Save("usage-live");
+            await Click("[data-nav=monitor]");
+            r.gpu.uuid="GPU-another";
+            r.gpu.utilizationSource="nvidia";r.gpu.utilization=34;r.gpu.nvidiaUtilization=34;
+            r.gpu.averagePercent=null;
+            await Show(r);
+            Check(await Js("document.querySelector('[data-metric=gpu] strong').textContent==='—' && !document.querySelector('[data-metric=nvidia]')")=="true",
+                "a driver-only snapshot does not masquerade as Windows utilization");
+            r.gpu.utilizationSource="windows";r.gpu.utilization=0;r.gpu.nvidiaUtilization=null;
+            await Show(r);
+            Check(await Js("document.querySelector('[data-metric=gpu] strong').textContent==='0%' && !document.querySelector('[data-trace=nvidia]')")=="true",
+                "a missing driver value is distinct from an idle engine");
+            await Click("[data-nav=performance]");
+            Check(await Js("document.querySelector('[data-metric=nvidia] strong').innerText==='—'")=="true","missing driver value displays a dash on the performance page");
+            await Click("[data-nav=monitor]");
+            r.gpu.uuid="GPU-trend";r.gpu.averagePercent=84.6;
+            r.gpu.outside.Add(candidate);
+            var observing=new Outside{pid=12401,user=@"LAB\li",program="python.exe",sessionId=4,
+                candidateReason="warming_up",observedSeconds=27,instance="b"};
+            r.monitorCandidates=new List<Outside>{observing};
+            var start=DateTime.UtcNow.AddSeconds(-60);
+            for(int i=0;i<=60;i++){
+                var at=start.AddSeconds(i).ToString("o");
+                if(i%3==0){
+                    r.gpu.sampledAt=at;r.gpu.utilization=80;
+                    r.gpu.nvidiaUtilization=46+(int)(18*Math.Sin(i/4.0));
+                    r.gpu.memoryBusyPercent=29+(int)(12*Math.Cos(i/3.4));
+                    r.gpu.usedMiB=7500+(i/20)*1700;
+                    Core.PostWebMessageAsJson(json.Serialize(new {type="snapshot",data=r}));
+                }
+                Core.PostWebMessageAsJson(json.Serialize(new {type="meter",uuid=r.gpu.uuid,at,load=80+(int)(15*Math.Cos(i/2.1))}));
+            }
+            await Wait("document.querySelector('[data-trace=busy] path[stroke]')?.getAttribute('d').split('L').length===21");
+            Check(await Js(@"['windows','busy','mem'].map(k=>document.querySelector('[data-trace='+k+'] path[stroke]').getAttribute('d').split('L').length).join(',')==='61,21,21'")=="true",
+                "three trend lines preserve independent GPU and memory sample rates");
+            r.gpu.memoryBusyPercent=34;r.gpu.smClockMHz=2655;r.gpu.memoryClockMHz=10251;
+            r.gpu.powerLimitWatts=350;r.gpu.performanceState="P2";r.gpu.powerLimited=false;r.gpu.thermalLimited=false;
+            Check(await Js(@"document.querySelectorAll('.outside tbody tr').length===2 &&
+                document.querySelector('[data-process=sustained] .badge').innerText==='持续计算' &&
+                document.querySelector('[data-process=candidate] .badge').innerText==='候选持续计算进程' &&
+                document.querySelector('[data-process=candidate] .badge').title.includes('27 / 60') &&
+                !document.querySelector('.outside button') && !document.body.innerText.includes('NVIDIA 利用率')")=="true",
+                "candidate and confirmed processes have distinct labels with no read-only claim control");
+            await Save("monitor");
+            SaveWindow("monitor-window");
+            form.Size=form.MinimumSize;
+            await Save("monitor-small");
+            Check(await Js(@"[...document.querySelectorAll('.outside td,.legend,.trend .panel-title,main')].every(c=>c.scrollWidth<=c.clientWidth+1)")=="true",
+                "all trend toggles and the candidate label fit a minimum-size window");
+            form.ClientSize=normalSize;
+            await Click("[data-toggle=mem]");
+            await Js(@"(()=>{const el=document.querySelector('.plot'),r=el.getBoundingClientRect();el.dispatchEvent(new PointerEvent('pointermove',{clientX:r.right-2,bubbles:true}))})()");
+            await WaitFor(".tooltip");
+            Check(await Js("!document.querySelector('[data-trace=mem]') && !document.querySelector('.tooltip').innerText.includes('显存占比') && document.querySelectorAll('[data-trace]').length===2")=="true",
+                "unchecking removes the curve, marker and hover entry");
+            await Click("[data-nav=usage]");
+            await Click("[data-nav=monitor]");
+            Check(await Js("!document.querySelector('[data-toggle=mem]').checked && !document.querySelector('[data-trace=mem]')")=="true",
+                "saved curve selection survives navigation");
+            await Click("[data-toggle=busy]");await Click("[data-toggle=windows]");
+            Check(await Js("!!document.querySelector('.trend-empty') && !document.querySelector('[data-trace]')")=="true","clearing all curves offers a visible recovery hint");
+            await Click("[data-toggle=mem]");await Click("[data-toggle=windows]");await Click("[data-toggle=busy]");
+            Check(await Js("document.querySelector('[data-trace=mem] path[stroke]').getAttribute('d').split('L').length===21")=="true","rechecking shows the original minute of history");
+            r.monitorCandidates.Clear();observing.averagePercent=19.2;observing.candidateReason=null;r.gpu.outside.Add(observing);
+            await Show(r);
+            Check(await Js("document.querySelectorAll('[data-process=sustained]').length===2 && !document.querySelector('[data-process=candidate]')")=="true","a confirmed candidate moves in place without duplicating its PID");
+            await Click("[data-nav=performance]");
+            await Show(r);
+            await WaitFor("[data-page=performance] [data-action=export-gpu]");
+            Check(await Js("document.querySelector('.perf-values').innerText.includes('34%') && document.querySelector('.perf-values').innerText.includes('2655') && !document.querySelector('.kernel-results')")=="true",
+                "performance page separates whole-device memory activity and kernel counters");
+            await Save("performance");
+            await TextButton(".analysis .segments button","按工作量估算");
+            await Fill("work","10");await Fill("steps","100");await Fill("seconds","1");await Fill("traffic","5.04");
+            await Wait("document.querySelector('.calc-results>div:last-child strong')?.innerText==='50%'");
+            await Save("estimate");
+            await Click("[data-nav=usage]");
+            await Click("[data-nav=performance]");
+            await Show(r);
+            Check(await Js("document.querySelector('input[name=steps]')?.value==='100'")=="true","analysis inputs survive navigation and full refreshes");
+            form.Size=form.MinimumSize;
+            await Save("estimate-small");
+            Check(await Js("document.querySelectorAll('.perf-monitor .perf-values>div').length===5 && [...document.querySelectorAll('.perf-monitor .perf-values>div')].every(c=>c.scrollWidth<=c.clientWidth+1)")=="true","all five analysis readings fit the minimum window");
+            Check(await Js("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1")=="true","estimator fits a minimum-size desktop window");
+            await TextButton(".analysis .segments button","内核实测");
+            var report="ID,Kernel Name,device__attribute_display_name,gpu__time_duration.sum,sm__cycles_active.avg.pct_of_peak_sustained_elapsed,"+
+                "dram__bytes_read.sum,dram__bytes_write.sum,sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed,"+
+                "smsp__sass_thread_inst_executed_op_fadd_pred_on.sum,smsp__sass_thread_inst_executed_op_fmul_pred_on.sum,smsp__sass_thread_inst_executed_op_ffma_pred_on.sum\n"+
+                ",,,nsecond,%,byte,byte,%,inst,inst,inst\n0,matmul_fp32,NVIDIA GeForce RTX 4090,1000,83.25,30000,20000,0,500000,500000,1000000\n";
+            await Js("(()=>{const input=document.querySelector('input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File(["+
+                json.Serialize(report)+"],'kernels.csv'));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()");
+            await WaitFor(".kernel-results");
+            Check(await Js("document.querySelector('.kernel-results').innerText.includes('50GB/s') && document.querySelector('.kernel-results').innerText.includes('3TFLOPS')")=="true",
+                "WebView imports a local Nsight CSV, derives bandwidth and FP32 throughput");
+            Check(await Js("!!document.querySelector('[data-action=export-kernels]:not(:disabled)') && document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1")=="true",
+                "an imported report offers a separate analysis export in a compact window");
+            await Save("kernel-small");
+            form.ClientSize=normalSize;
+            await Save("kernel");
+            await Click("[aria-label=清除报告]");
+            Check(await Js("!document.querySelector('.kernel-results')")=="true","clearing the report releases the kernel view");
+            r.mode="service";await Show(r);
+            Check(await Js("!!document.querySelector('[data-mode=service][data-page=performance] [data-action=export-gpu]')")=="true",
+                "shared queue keeps the same performance tools");
+            r.admin=true;
+            r.update=new UpdateView{managed=true,phase="idle",service="1.3.0",desktop="1.3.0",client="1.3.0",clients=new[]{
+                new ClientView{user="LAB\\chen",version="1.3.0",kind="desktop",session=1,pid=72,online=true},
+                new ClientView{user="LAB\\lin_x",version="1.2.0",kind="tray",session=3,pid=73,online=true},
+                new ClientView{user="LAB\\yuting",version="1.3.0",kind="mcp",session=4,pid=77,online=true}}};
+            Core.PostWebMessageAsJson(json.Serialize(new {type="init",installed=true,usageFirst=false,user="chen",machine="GPU-LAB-01",demo=false}));
+            await Show(r);await Click("[data-nav=updates]");
+            await WaitFor("[data-action=choose-release]");
+            Check(await Js("document.querySelector('[data-action=publish-release]').disabled && document.querySelector('input[value=desktop]').disabled && document.querySelectorAll('.client-list>div').length===3")=="true",
+                "update page lists desktop, tray and MCP clients and gates publication on a signed package");
+            await Save("updates");
+            await Click("input[value=schedule]");await WaitFor("input[type=datetime-local]");
+            form.Size=form.MinimumSize;await Task.Delay(240);
+            Check(await Js("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1")=="true","update page fits minimum window");
+            form.ClientSize=normalSize;
+            r.update.phase="waiting";r.update.target="1.4.0";r.update.notes="更新检查";await Show(r);
+            await WaitFor(".planned");Check(await Js("document.querySelector('.planned').textContent.includes('撤回更新')")=="true","administrator can withdraw a waiting update");
+            await Click("[data-nav=queue]");r.admin=false;r.update.restart=true;r.update.desktop="1.4.0";r.update.phase="completed";
+            await Show(r);await WaitFor(".release-banner");
+            Check(await Js("!document.querySelector('[data-nav=updates]') && document.querySelector('.release-banner').innerText.includes('立即重启')")=="true","ordinary account sees restart but no publishing controls");
+            await TextButton(".release-banner button","稍后");await Show(r);
+            Check(await Js("!document.querySelector('.release-banner')")=="true","deferring a release survives polling");
+            string draft=json.Serialize(new{page="queue",year=0,compact=false,submit=new{draft=new{mode="command",name="恢复未提交实验",command="python demo.py",cwd=@"D:\LAB",limit="34",choice=""}}});
+            Core.PostWebMessageAsJson(json.Serialize(new {type="init",installed=true,usageFirst=false,user="chen",machine="GPU-LAB-01",demo=false,draft}));
+            await WaitFor("input[name=command]");
+            Check(await Js("document.querySelector('input[name=command]').value==='python demo.py' && document.querySelector('input[name=minutes]').value==='34'")=="true","restart restores experiment draft without submission");
+            string handoff=null;
+            EventHandler<CoreWebView2WebMessageReceivedEventArgs> capture=(sender,args)=>{
+                var packet=json.Deserialize<DesktopAction>(args.WebMessageAsJson);
+                if(packet.op=="update-restart")handoff=packet.draft;
+            };
+            r.update.desktop="1.4.1";await Show(r);
+            await WaitFor("dialog .banner button");
+            await Fill("command","python training.py --epoch 5");
+            form.Close();
+            await WaitVisible(false);
+            var tray=BoardField<NotifyIcon>("tray");
+            Check(tray.Visible && !web.Visible && BoardField<bool>("backgrounded"),
+                "prepare the update with a real hidden WebView2 and visible tray icon");
+            Core.WebMessageReceived+=capture;
+            try{
+                Core.PostWebMessageAsJson(json.Serialize(new {type="prepareUpdate"}));
+                for(int i=0;handoff==null && i<60;i++)await Task.Delay(100);
+                Check(!form.Visible && handoff!=null && handoff.Contains("python training.py --epoch 5") &&
+                    !handoff.Contains("mailSecret") && !handoff.Contains("verification"),
+                    "hidden tray handoff preserves the current command without email credentials");
+            }finally{
+                Core.WebMessageReceived-=capture;
+                tray.ContextMenuStrip.Items[0].PerformClick();
+            }
+            await WaitVisible(true);
+            await Click("dialog [aria-label=关闭]");
+        }
+    }
+}

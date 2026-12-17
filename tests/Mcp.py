@@ -1,0 +1,219 @@
+"""Exercise the shipping stdio server and the same isolated queue as Integration.ps1."""
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+if not re.fullmatch(r"[a-f0-9]{16}", os.environ.get("GPUQ_TEST_ID", "")):
+    raise SystemExit("Must be run inside the isolated integration fixture.")
+exe = sys.argv[1]
+work = Path(__file__).resolve().parent
+
+
+def check(ok, description):
+    if not ok:
+        raise AssertionError(description)
+    print("PASS  MCP " + description, flush=True)
+
+
+def cli(*args):
+    data = subprocess.check_output([exe, "--demo", "--json", *args], timeout=12)
+    return json.loads(data)
+
+
+class Session:
+    def __enter__(self):
+        self.p = subprocess.Popen([exe, "--demo", "mcp"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.output = queue.Queue()
+        self.counter = 0
+        def read():
+            for item in self.p.stdout:
+                self.output.put(item)
+            self.output.put(None)
+        self.reader = threading.Thread(target=read, daemon=True)
+        self.reader.start()
+        return self
+
+    def __exit__(self, typ, value, tb):
+        self.p.stdin.close()
+        try:
+            self.p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+            raise
+        self.reader.join(timeout=3)
+        if typ is None:
+            assert self.p.returncode == 0 and not self.p.stderr.read()
+            assert self.output.get(timeout=2) is None, "unexpected stdout on exit"
+
+    def read(self):
+        line = self.output.get(timeout=18)
+        assert line and line.startswith(b"{") and line.endswith(b"\n"), line
+        data = json.loads(line.decode("utf-8"))
+        assert data["jsonrpc"] == "2.0"
+        return data
+
+    def write(self, obj):
+        data = obj if isinstance(obj, bytes) else json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.p.stdin.write(data + b"\n")
+        self.p.stdin.flush()
+
+    def send(self, method, args, ident=None):
+        obj = {"jsonrpc": "2.0", "method": method, "params": args}
+        if ident is not None:
+            obj["id"] = ident
+        self.write(obj)
+
+    def rpc(self, method, **params):
+        self.counter += 1
+        self.send(method, params, self.counter)
+        r = self.read()
+        assert r["id"] == self.counter, r
+        return r
+
+    def init(self, version):
+        data = self.rpc("initialize", protocolVersion=version, capabilities={},
+                        clientInfo={"name": "lab-test", "version": "1"})["result"]
+        self.send("notifications/initialized", {})
+        assert data["capabilities"]["tools"]["listChanged"] is False
+        return data["protocolVersion"]
+
+    def tool(self, tool, error=None, **kwargs):
+        r = self.rpc("tools/call", name=tool, arguments=kwargs)["result"]
+        data = r["structuredContent"]
+        assert json.loads(r["content"][0]["text"]) == data
+        assert r["isError"] is (error is not None) and data.get("code") == error, data
+        assert "payload" not in data and "gpuUuid" not in data
+        return data
+
+
+with Session() as c:
+    c.write(b"{")
+    check(c.read()["error"]["code"] == -32700, "invalid JSON is isolated to one line")
+    c.write(b"a" * (256 * 1024 + 12))
+    check(c.read()["error"]["code"] == -32600, "oversize input discarded before the next request")
+    check(c.rpc("tools/list")["error"]["code"] == -32002, "handshake required for legacy requests")
+    check(c.init("2099-01-01") == "2025-11-25" and c.rpc("ping")["result"] == {},
+          "version negotiation, ping and silent notifications")
+    tools = c.rpc("tools/list")["result"]["tools"]
+    names = {"gpu_status", "gpu_submit", "gpu_wait", "gpu_get", "gpu_claim",
+             "gpu_manage", "gpu_cancel", "gpu_logs", "gpu_usage", "gpu_monitor"}
+    check({t["name"] for t in tools} == names and all(t["inputSchema"]["additionalProperties"] is False for t in tools),
+          "ten tools with strict schemas and no service administration")
+    monitor = next(t for t in tools if t["name"] == "gpu_monitor")
+    choices = monitor["inputSchema"]["properties"]["metrics"]
+    check(monitor["annotations"]["readOnlyHint"] and choices["uniqueItems"]
+          and "gpuUtilization" in choices["items"]["enum"] and "nvidiaUtilization" in choices["items"]["enum"],
+          "monitor lists independent engine and driver metrics as a read-only selection")
+    for bad in ([], ["unknown"], ["gpuUtilization", "gpuUtilization"], ["nvidiaUtilization", 5], "all"):
+        c.tool("gpu_monitor", "invalid", metrics=bad)
+    for seconds in [0, 61, 1.5, True]:
+        c.tool("gpu_monitor", "invalid", seconds=seconds)
+    c.tool("gpu_monitor", "invalid", user="someone")
+    data = c.tool("gpu_monitor", metrics=["gpuUtilization", "memoryPercent"], seconds=15)
+    check(data["mode"] == "demo" and data["metrics"] == ["gpuUtilization", "memoryPercent"] and
+          data["samples"] == data["sustained"] == data["monitorCandidates"] == [] and data["seconds"] == 15,
+          "selected monitor metrics and window are honored, simulated devices never invent GPU samples")
+    status = c.tool("gpu_status")
+    check(status["update"]["client"] == status["update"]["service"] and not status["update"]["managed"]
+          and not status["update"]["clients"], "MCP reports its running version without administrator client inventory")
+    check(status["monitorCandidates"] == [] and status["gpu"]["gpuUtilization"] is None and
+          c.tool("gpu_monitor")["metrics"] == ["gpuUtilization", "memoryPercent", "memoryBusyPercent"],
+          "status separates monitor candidates from claims and monitor defaults match the desktop")
+    check(c.rpc("tools/call", name="fetch", arguments={})["error"]["code"] == -32602
+          and c.rpc("pause")["error"]["code"] == -32601, "unknown tools and methods are rejected")
+    c.tool("gpu_submit", "invalid", name="x", kind="command", command="echo nope", cwd=str(work))
+    c.tool("gpu_submit", "invalid", name="x", kind="command", command=["a"], cwd="relative")
+    c.tool("gpu_submit", "invalid", name="x", kind="manual", command=["x"])
+    c.tool("gpu_get", "invalid", id="../queue.json")
+    c.tool("gpu_wait", "invalid", id="0"*16, seconds=31)
+    c.tool("gpu_status", "invalid", user="someone")
+    c.tool("gpu_manage", "invalid", id="0"*16, action="resume")
+    check(c.tool("gpu_status")["paused"], "invalid arguments, identity and operation injection have no side effects")
+    c.tool("gpu_claim", "not_candidate", pid=os.getpid(), name="未核实", instance="0"*16)
+    check(c.tool("gpu_status")["candidates"] == [], "claim requires a sampled process of this account")
+    check(status["mail"] == {"enabled": True, "bound": True, "simulated": True} and
+          "example.invalid" not in json.dumps(status), "mail status reveals readiness without addresses")
+    for props in ({"notifyOnReady": "yes"}, {"finishEvents": ["cancelled", "cancelled"]},
+                  {"finishEvents": ["unknown"]}, {"notifyOnFinish": False, "finishEvents": ["failed"]},
+                  {"address": "other@example.invalid"}, {"mailSecret": "invalid"}):
+        c.tool("gpu_submit", "invalid", kind="manual", name="invalid", **props)
+    c.tool("gpu_claim", "invalid", id="a"*16, pid=123, instance="0"*16, notifyOnReady=True)
+    job = c.tool("gpu_submit", kind="manual", name="交互实验 · 甲", notifyOnReady=True,
+                 notifyOnFinish=True)["task"]
+    check(job["notify"] == {"success": True, "failure": True, "timeout": True, "cancelled": False, "ready": True},
+          "default notifications match the desktop checklist")
+    jid = job["id"]
+    check(job["mine"] and cli("get", jid)["task"]["name"] == "交互实验 · 甲", "UTF-8 submission is visible to the CLI")
+    c.tool("gpu_manage", id=jid, action="move-last")
+    c.tool("gpu_manage", id=jid, action="hold")
+    dupe = c.tool("gpu_submit", "already_queued", name="duplicate", kind="manual")
+    check(dupe["task"]["id"] == jid and dupe["task"]["status"] == "held", "one shared waiting quota, even on hold")
+    c.tool("gpu_manage", id=jid, action="unhold")
+    waited = c.tool("gpu_wait", id=jid, seconds=1)
+    check(waited["waitTimedOut"] and waited["task"]["id"] == jid, "bounded wait preserves the queued task")
+    c.send("tools/call", {"name": "gpu_wait", "arguments": {"id": jid, "seconds": 30}}, "waiting")
+    check(c.rpc("ping")["result"] == {}, "other requests still work during a long wait")
+    c.send("notifications/cancelled", {"requestId": "waiting"})
+    c.tool("gpu_cancel", "invalid", id=jid, confirm=False)
+    check(c.tool("gpu_get", id=jid)["task"]["status"] == "queued", "cancelling a wait or declining cancellation leaves the job intact")
+    cli("resume")
+    ready = c.tool("gpu_wait", id=jid, until="turn", seconds=8)
+    check(not ready["waitTimedOut"] and ready["task"]["status"] == "ready", "manual reservation reaches ready")
+    c.tool("gpu_manage", id=jid, action="start")
+    time.sleep(0.2)
+    c.tool("gpu_manage", id=jid, action="finish")
+    check(c.tool("gpu_wait", id=jid, until="finished")["task"]["status"] == "released"
+          and c.tool("gpu_usage")["usage"]["days"][-1]["queueSeconds"] > 0, "manual release and personal usage")
+    cli("pause")
+    cmd = [sys.executable, str(work / "实验 fixture.py"), "echo", "两个 参数"]
+    submitted = c.tool("gpu_submit", name="MCP 实验", kind="command", cwd=str(work), command=cmd, minutes=2,
+                       finishEvents=["succeeded", "cancelled"], notifyOnReady=True)["task"]
+    jid = submitted["id"]
+    check(submitted["notify"]["cancelled"] and not submitted["notify"]["failure"], "custom finish selection on command tasks")
+    c.send("tools/call", {"name": "gpu_wait", "arguments": {"id": jid, "seconds": 30}}, "disconnect")
+    c.rpc("ping")
+
+with Session() as c:
+    c.init("2025-06-18")
+    check(c.tool("gpu_status")["tasks"][0]["id"] == jid, "closing stdio during a wait leaves work available after reconnect")
+    cli("resume")
+    result = c.tool("gpu_wait", id=jid, until="finished", seconds=12)
+    log = c.tool("gpu_logs", id=jid, lines=10)["log"]
+    check(result["finished"] and result["task"]["exitCode"] == 0 and "两个 参数" in log and " / -1" in log,
+          "queued argv, Unicode logs, CPU-only worker and terminal state")
+    for _ in range(35):
+        receipt = c.tool("gpu_get", id=jid)["task"]
+        if receipt["finishDelivery"] == "simulated":
+            break
+        time.sleep(.1)
+    check(receipt["readyDelivery"] == receipt["finishDelivery"] == "simulated",
+          "background worker sends both notifications after the submitting agent disconnects")
+    cli("pause")
+    jid = c.tool("gpu_submit", name="待取消", kind="manual")["task"]["id"]
+    cancelled = c.tool("gpu_cancel", id=jid, confirm=True)
+    check(cancelled["task"]["status"] == "cancelled" and not c.tool("gpu_status")["tasks"]
+          and c.tool("gpu_status", recent=1)["tasks"][0]["id"] == jid, "explicit cancellation and bounded recent history")
+
+with Session() as c:
+    c.init("2024-11-05")
+    r = c.rpc("tools/call", name="gpu_status")["result"]
+    check("structuredContent" not in r and json.loads(r["content"][0]["text"])["ok"], "legacy text-only tool results")
+
+with Session() as c:
+    version = "2026-07-28"
+    meta = {"io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {}}
+    discover = c.rpc("server/discover", _meta=meta)["result"]
+    listed = c.rpc("tools/list", _meta=meta)["result"]
+    called = c.rpc("tools/call", _meta=meta, name="gpu_status", arguments={})["result"]
+    check(version in discover["supportedVersions"] and len(listed["tools"]) == 10 and called["resultType"] == "complete"
+          and called["structuredContent"]["paused"], "per-request version, discovery and tool calls")
+    meta["io.modelcontextprotocol/protocolVersion"] = "unknown"
+    check(c.rpc("tools/list", _meta=meta)["error"]["code"] == -32022, "unsupported per-request version reported")

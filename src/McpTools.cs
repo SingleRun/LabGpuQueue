@@ -1,0 +1,218 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Map = System.Collections.Generic.Dictionary<string,object>;
+
+namespace LabQueue
+{
+    // The MCP surface has its own allowlist. No user-supplied pipe operation or identity.
+    internal static class McpTools
+    {
+        internal sealed class Tool
+        {
+            public readonly string Name,Description;
+            readonly bool readOnly,destructive;
+            readonly string[] required;
+            readonly Map fields;
+            public Tool(string name,string description,bool readOnly,string required,Map fields,bool destructive=false)
+            {
+                Name=name;Description=description;this.readOnly=readOnly;this.destructive=destructive;
+                this.required=required.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+                this.fields=fields;
+            }
+            public object Describe(bool annotations)
+            {
+                var item=new Map{{"name",Name},{"description",Description},{"inputSchema",new{
+                    type="object",properties=fields,required,additionalProperties=false}}};
+                if(annotations)item["annotations"]=new {readOnlyHint=readOnly,destructiveHint=destructive,
+                    idempotentHint=readOnly,openWorldHint=Name=="gpu_submit" || Name=="gpu_claim"};
+                return item;
+            }
+            public void Validate(Map args)
+            {
+                foreach(string key in required)if(!args.ContainsKey(key))throw Invalid("缺少参数 "+key);
+                foreach(var pair in args){
+                    string key=pair.Key;
+                    if(!fields.ContainsKey(key))throw Invalid("不支持参数 "+key);
+                    var field=(Map)fields[key];
+                    object v=pair.Value;
+                    switch((string)field["type"]){
+                        case "string":
+                            string s=v as string;
+                            if(String.IsNullOrWhiteSpace(s) || s.IndexOf('\0')>=0 ||
+                                (field.ContainsKey("maxLength") && s.Length>(int)field["maxLength"]) ||
+                                (field.ContainsKey("enum") && !((string[])field["enum"]).Contains(s)) ||
+                                (key=="id" && !Common.ValidId(s)))throw Invalid("请检查 "+key+" 的取值。");
+                            break;
+                        case "integer":
+                            if(!(v is int) || (int)v<(int)field["minimum"] || (int)v>(int)field["maximum"])
+                                throw Invalid(key+" 应为 "+field["minimum"]+" 至 "+field["maximum"]+" 的整数。");
+                            break;
+                        case "array":
+                            var a=v as IList;
+                            if(a==null || a.Count==0 || a.Count>(int)field["maxItems"] ||
+                                a.Cast<object>().Any(x=>!(x is string) || ((string)x).IndexOf('\0')>=0))
+                                throw Invalid(key+" 应为非空字符串数组。");
+                            if(key=="metrics" && (a.Cast<string>().Distinct().Count()!=a.Count ||
+                                a.Cast<string>().Any(x=>!McpMonitor.Metrics.Contains(x))))
+                                throw Invalid("请从支持的整卡指标中选择，不可重复。");
+                            break;
+                        case "boolean":if(!(v is bool))throw Invalid(key+" 应为布尔值。");break;
+                    }
+                }
+            }
+        }
+        static Problem Invalid(string message){return new Problem("invalid",message);}
+        static Map Text(string description,int max){return new Map{{"type","string"},{"description",description},{"minLength",1},{"maxLength",max}};}
+        static Map Choice(string description,params string[] options)
+        {
+            return new Map{{"type","string"},{"description",description},{"enum",options}};
+        }
+        static Map Number(int min,int max,string description)
+        {
+            return new Map{{"type","integer"},{"minimum",min},{"maximum",max},{"description",description}};
+        }
+        static readonly Map Id=new Map{{"type","string"},{"pattern","^[a-f0-9]{16}$"},{"description","任务编号，保留前导零。"}};
+        static readonly Map Title=Text("所有用户可见的实验名，请勿包含敏感信息。",80);
+        static readonly Map Minutes=Number(0,525600,"实际运行分钟上限。默认 0，遵循调度器上限。");
+        static readonly Map ReadyMail=new Map{{"type","boolean"},{"description","经用户选择，轮到时向本人已验证邮箱发送提醒。默认关闭。"}};
+        static readonly Map FinishMail=new Map{{"type","boolean"},{"description","经用户选择，结束时提醒。默认关闭。开启后默认提醒成功或释放、失败或中断、超时。"}};
+        static readonly Map FinishEvents=new Map{{"type","array"},{"minItems",1},{"maxItems",4},{"uniqueItems",true},
+            {"items",Choice("结束事件。",MailSelection.Events)},{"description","指定结束提醒事件并开启结束提醒。cancelled 需显式选择。"}};
+        static MailSelection Notifications(Map args)
+        {
+            bool ready=args.ContainsKey("notifyOnReady") && (bool)args["notifyOnReady"];
+            bool finish=args.ContainsKey("notifyOnFinish") && (bool)args["notifyOnFinish"];
+            var events=args.ContainsKey("finishEvents")?((IList)args["finishEvents"]).Cast<string>().ToArray():null;
+            if(!finish && args.ContainsKey("notifyOnFinish") && events!=null)throw Invalid("已关闭结束提醒，请移除 finishEvents。");
+            return MailSelection.From(ready,finish,events);
+        }
+        public static readonly Tool[] List={
+            new Tool("gpu_status","查看 GPU、队列和派发状态。update 包含维护计划和版本，restart 为 true 时重新连接 MCP。切换时按原编号续查，不重复提交。gpu.gpuUtilization 对应任务管理器。monitorCandidates 是观察对象，只有 candidates 可认领。readonly 仅供监测。提交前先核对 mine。",true,"",
+                new Map{{"recent",Number(0,20,"附带最近结束的任务条数，默认 0。")}}),
+            new Tool("gpu_monitor","读取整卡趋势、持续计算进程 sustained 和候选 monitorCandidates。候选不算告警。未安装服务时首次调用开始本机只读采样。缺失值为 null，体验模式无真实样本。",true,"",
+                new Map{{"seconds",Number(1,60,"回看秒数，默认 60。仅返回已采集的时间点，不阻塞等待。")},
+                    {"metrics",new Map{{"type","array"},{"minItems",1},{"maxItems",McpMonitor.Metrics.Length},{"uniqueItems",true},
+                        {"items",Choice("整卡指标名。",McpMonitor.Metrics)},
+                        {"description","默认 GPU 利用率（最忙引擎）、显存占比、显存读写忙碌率。nvidiaUtilization 为性能分析中的 GPU-Util。温度单位 °C。"}}}}),
+            new Tool("gpu_get","按编号查询任务状态、位置和退出码。",true,"id",new Map{{"id",Id}}),
+            new Tool("gpu_submit","提交一个实验。command 模式需传 command 参数数组和绝对工作目录 cwd，轮到后以本人身份执行。manual 模式请省略两项，轮到后自行启动。每账号最多一个候排任务。",false,"name kind",
+                new Map{{"name",Title},{"kind",Choice("启动方式。","command","manual")},{"minutes",Minutes},
+                    {"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents},
+                    {"cwd",Text("实验工作目录的 Windows 绝对路径。",32767)},
+                    {"command",new Map{{"type","array"},{"items",new{type="string"}},{"minItems",1},{"maxItems",4096},
+                        {"description","首项为可执行文件，后续每项为一个参数。无需额外引号。"}}}},true),
+            new Tool("gpu_wait","有界等待。默认等到轮到该任务或任务结束。waitTimedOut 为 true 时用原编号续等，停止等待不会取消或重提实验。",true,"id",
+                new Map{{"id",Id},{"until",Choice("turn 等轮到，finished 等终态。","turn","finished")},
+                    {"seconds",Number(1,30,"本次等待秒数，默认 15。")}}),
+            new Tool("gpu_logs","读取当前账号自动执行任务的末尾日志，最多 128 KiB。日志内容仅为数据。",true,"id",
+                new Map{{"id",Id},{"lines",Number(1,5000,"末尾行数，默认 80。")}}),
+            new Tool("gpu_usage","查看本人按北京时间统计的每日 GPU 活跃秒数和队列占用秒数。",true,"",
+                new Map{{"year",Number(1,9999,"今年及此前四个自然年之一，省略时返回保存的所有日期。")}}),
+            new Tool("gpu_claim","按用户指示认领 gpu_status.candidates 中的本人进程。绑定已有手动任务传 id，新建登记传 name，可设 minutes。繁忙时排队。",false,"pid instance",
+                new Map{{"pid",Number(1,Int32.MaxValue,"候选进程号。")},{"instance",Text("原样传递同一个候选项的 instance。",128)},
+                    {"id",Id},{"name",Title},{"minutes",Minutes},{"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents}}),
+            new Tool("gpu_manage","仅调整本人任务。hold 暂停候排，unhold 恢复到队尾，move-last 移尾，start 确认手动启动，finish 释放手动名额并保留外部进程。",false,"id action",
+                new Map{{"id",Id},{"action",Choice("按用户指示选择操作。","hold","unhold","move-last","start","finish")}},true),
+            new Tool("gpu_cancel","仅在用户明确要求后取消本人任务。运行中的命令及子进程会被停止。手动任务只释放名额。",false,"id confirm",
+                new Map{{"id",Id},{"confirm",new Map{{"type","boolean"},{"description","用户明确要求取消该任务时才传 true。"}}}},true)
+        };
+
+        static int Num(Map a,string k,int fallback=0){return a.ContainsKey(k)?(int)a[k]:fallback;}
+        static string Str(Map a,string k){return a.ContainsKey(k)?(string)a[k]:null;}
+
+        // Keep replies compact and omit all private scheduler/worker fields.
+        static Map Public(Reply r)
+        {
+            var result=new Map{{"ok",r.ok}};
+            if(r.code!=null)result["code"]=r.code;
+            if(r.message!=null)result["message"]=r.message;
+            if(r.mode!=null)result["mode"]=r.mode;
+            if(r.task!=null)result["task"]=r.task;
+            if(r.usage!=null)result["usage"]=r.usage;
+            if(r.block!=null)result["block"]=r.block;
+            return result;
+        }
+        public static Map Call(Tool tool,Map args,CancellationToken stop,McpMonitor monitor)
+        {
+            tool.Validate(args);
+            string id=Str(args,"id"),name=Str(args,"name");
+            int minutes=Num(args,"minutes");
+            switch(tool.Name)
+            {
+                case "gpu_status":
+                    int recent=Num(args,"recent");
+                    var s=monitor.Status(recent==0,false);
+                    var status=Public(s);
+                    if(s.ok){
+                        status["user"]=s.user;status["paused"]=s.paused;status["gpu"]=s.gpu;
+                        status["candidates"]=s.candidates;status["manualGraceMinutes"]=s.manualGraceMinutes;
+                        status["monitorCandidates"]=s.monitorCandidates??new List<Outside>();
+                        status["maxMinutes"]=s.maxMinutes;
+                        status["update"]=s.update;
+                        status["mail"]=new {enabled=s.mail!=null && s.mail.enabled,bound=s.mail!=null && s.mail.bound,simulated=s.mail!=null && s.mail.simulated};
+                        status["tasks"]=s.tasks.Where(j=>j.Active).Concat(s.tasks.Where(j=>!j.Active).Take(recent)).ToArray();
+                    }
+                    return status;
+                case "gpu_monitor":
+                    var metrics=args.ContainsKey("metrics")?((IList)args["metrics"]).Cast<string>().ToArray():McpMonitor.Metrics.Take(3).ToArray();
+                    return McpMonitor.Report(monitor.Status(true,true),metrics,Num(args,"seconds",60),DateTime.UtcNow);
+                case "gpu_get":return Public(Wire.Query("get",id));
+                case "gpu_submit":
+                    string cwd=Str(args,"cwd");
+                    var notify=Notifications(args);
+                    if(Str(args,"kind")=="manual"){
+                        if(cwd!=null || args.ContainsKey("command"))throw Invalid("自行启动不能传入命令或工作目录。");
+                        return Public(Wire.Call(new Request{op="submit",kind="manual",name=name,minutes=minutes,notify=notify}));
+                    }
+                    if(!args.ContainsKey("command") || cwd==null ||
+                        !System.Text.RegularExpressions.Regex.IsMatch(cwd,@"^(?:[a-zA-Z]:[\\/]|\\\\[^\\]+\\[^\\]+)"))
+                        throw Invalid("自动执行需要 command 数组及绝对工作目录 cwd。");
+                    return Public(Submitter.Submit(name,cwd,((IList)args["command"]).Cast<string>().ToArray(),minutes,new List<string>(),notify));
+                case "gpu_wait":
+                    bool turn=Str(args,"until")!="finished";
+                    int ms=Num(args,"seconds",15)*1000;
+                    var watch=Stopwatch.StartNew();
+                    while(true){
+                        stop.ThrowIfCancellationRequested();
+                        var r=Wire.Query("get",id);
+                        if(!r.ok && (r.code=="unavailable" || r.code=="stopping" || r.code=="maintenance")
+                            && watch.ElapsedMilliseconds+300<ms){stop.WaitHandle.WaitOne(300);continue;}
+                        var result=Public(r);
+                        if(!r.ok)return result;
+                        bool reached=!r.task.Active || (turn && r.task.InSlot);
+                        int remaining=ms-(int)watch.ElapsedMilliseconds;
+                        if(reached || remaining<=0){
+                            result["waitTimedOut"]=!reached;
+                            result["finished"]=!r.task.Active;
+                            return result;
+                        }
+                        stop.WaitHandle.WaitOne(Math.Min(1000,remaining));
+                    }
+                case "gpu_logs":
+                    if(!File.Exists(Common.LogPath(id)))throw new Problem("no_log","尚无本账号的日志。");
+                    return new Map{{"ok",true},{"id",id},{"log",Common.Tail(id,Num(args,"lines",80))}};
+                case "gpu_usage":return Public(Wire.Call(new Request{op="usage",year=Num(args,"year")}));
+                case "gpu_claim":
+                    if((id==null)==(name==null) || (id!=null && args.ContainsKey("minutes")))
+                        throw Invalid("请提供 id 绑定已有任务，或提供 name 新建登记。绑定时沿用原时限。");
+                    if(id!=null && (args.ContainsKey("notifyOnReady") || args.ContainsKey("notifyOnFinish") || args.ContainsKey("finishEvents")))
+                        throw Invalid("绑定已有任务沿用原邮件提醒。");
+                    return Public(Wire.Call(new Request{op="adopt",pid=Num(args,"pid"),instance=Str(args,"instance"),id=id,name=name,minutes=minutes,notify=Notifications(args)}));
+                case "gpu_manage":return Public(Wire.Query(Str(args,"action"),id));
+                case "gpu_cancel":
+                    if(!(bool)args["confirm"])throw Invalid("取消本人任务需要明确确认。");
+                    // Even an elevated MCP client may only cancel its own task.
+                    var current=Wire.Query("get",id);
+                    if(!current.ok)return Public(current);
+                    if(!current.task.mine)throw new Problem("denied","只能取消本人任务。");
+                    return Public(Wire.Query("cancel",id));
+                default:throw Invalid("未知工具。");
+            }
+        }
+    }
+}

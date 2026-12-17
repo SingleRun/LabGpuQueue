@@ -1,0 +1,153 @@
+import {useEffect,useRef,useState,type ReactNode,type FormEvent} from 'react'
+import {AlertTriangle,Check,ChevronDown,Copy,FolderOpen,Info,Link2,Monitor,RefreshCw,SquareTerminal,X} from 'lucide-react'
+import {bindable,inSlot,keyOf,modeLabel,time,type Job,type ProcessInfo,type Snapshot,type Response} from './model'
+import {Actions,JobTime,Status,type Action} from './Jobs'
+import {call,refresh} from './bridge'
+import {WindowStrip} from './WindowFrame'
+import {defaultMail,mailSelection,MailDelivery,MailOptions,MailSettings} from './Mail'
+
+export function Modal({title,children,close,wide=false,locked=false,explicitClose=false}:{title:string;children:ReactNode;close:()=>void;wide?:boolean;locked?:boolean;explicitClose?:boolean}){
+  const ref=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{const d=ref.current!;d.showModal();return()=>d.close()},[])
+  // A text selection released on the backdrop can produce a click targeted at the dialog.
+  return <dialog ref={ref} className={wide?'wide':''} aria-label={title}
+    onCancel={e=>{e.preventDefault();if(!locked&&!explicitClose)close()}}>
+    <div className="modal"><div className="modal-head"><h2>{title}</h2><button type="button" className="icon" aria-label="关闭" disabled={locked} onClick={close}><X size={19}/></button></div>
+    {children}</div><WindowStrip/></dialog>
+}
+type Mode='command'|'manual'|'adopt'
+export function MailDialog({state,close,back=false}:{state:Snapshot;close:()=>void;back?:boolean}){
+  const [busy,lock]=useState(false)
+  return <Modal title="邮件提醒" close={close} locked={busy}>
+    <MailSettings state={state} back={close} lock={lock} label={back?'返回提交实验':'完成'}/>
+  </Modal>
+}
+export type SubmitDraft={mode:Mode;name:string;cwd:string;command:string;limit:string;mail:typeof defaultMail;choice:string}
+export type SubmitOptions={job?:Job;process?:ProcessInfo;draft?:SubmitDraft}
+export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,restart}:{state:Snapshot;options:SubmitOptions;cwd:string;close:()=>void;done:(r:Response)=>void;saveDraft:(v:SubmitDraft|null)=>void;restart?:()=>void}){
+  const [mode,change]=useState<Mode>(o.draft?.mode??(o.job||o.process?'adopt':'command'))
+  const [name,setName]=useState(o.draft?.name??(o.process&&!o.job?o.process.program+' · PID '+o.process.pid:''))
+  const [cwd,setCwd]=useState(o.draft?.cwd??initial),[command,setCommand]=useState(o.draft?.command??''),[limit,setLimit]=useState(o.draft?.limit??'0')
+  const [error,fail]=useState(''),[busy,setBusy]=useState(false)
+  const [mail,updateMail]=useState(o.draft?.mail??defaultMail)
+  const [settings,openSettings]=useState(false)
+  const items=s.candidates||[]
+  const [choice,setChoice]=useState(o.draft?.choice??(o.process?keyOf(o.process):items.length===1?keyOf(items[0]):''))
+  useEffect(()=>{saveDraft(busy||settings?null:{mode,name,cwd,command,limit,mail,choice})},[busy,settings,mode,name,cwd,command,limit,mail,choice,saveDraft])
+  const [refreshing,stamp]=useState(false)
+  useEffect(()=>{
+    if(!refreshing)return
+    const timer=setTimeout(()=>stamp(false),750)
+    return ()=>clearTimeout(timer)
+  },[refreshing])
+  const candidate=items.find(p=>keyOf(p)===choice)
+  const target=mode==='adopt'?(o.job||s.tasks.find(bindable)):undefined
+  const fixed=!!o.job||!!o.process
+  const notify=target?undefined:mailSelection(mail)
+  const mailError=notify&&(!s.mail?.bound||!s.mail.enabled)?'邮件提醒不可用，请先绑定邮箱或关闭提醒。':
+    notify&&mail.finish&&!mail.success&&!mail.failure&&!mail.timeout&&!mail.cancelled?'请至少选择一种结束事件，或关闭任务结束提醒。':''
+  const canSend=!mailError&&!!(target?.name||name.trim())&&(mode!=='command'||(!!command.trim()&&!!cwd.trim()))&&(mode!=='adopt'||!!candidate)
+  async function submit(e:FormEvent){
+    e.preventDefault()
+    if(!canSend||busy)return
+    setBusy(true);fail('')
+    try {
+      const data=target?{id:target.id}:{name:name.trim(),minutes:Number(limit),notify}
+      const result=mode==='adopt'?await call('adopt',{...data,pid:candidate!.pid,instance:candidate!.instance}):
+        await call('submit',{...data,kind:mode,...(mode==='command'?{cwd,command}:{})})
+      done(result)
+    }catch(e){fail((e as Error).message)}finally{setBusy(false)}
+  }
+  async function browse(){
+    try{const r=await call('browse',{cwd});if(r.message)setCwd(r.message)}catch(e){fail((e as Error).message)}
+  }
+  if(settings)return <MailDialog state={s} close={()=>openSettings(false)} back/>
+  return <Modal title={fixed?'认领计算进程':'提交实验'} close={close} locked={busy} explicitClose>
+    <form onSubmit={submit} autoComplete="off" className="submit-form">
+      {restart&&<div className="banner"><Info/>新版 v{s.update?.desktop} 已就绪<button type="button" className="link push" disabled={busy} onClick={restart}>保存草稿并重启</button></div>}
+      <p className="muted">实验名和提交者对所有用户公开。命令和日志仅本人可见。</p>
+      {!fixed&&<div className="segments modes">
+        {([['command','自动执行命令',SquareTerminal],['manual','自行启动',Monitor],['adopt','认领已有进程',Link2]] as const).map(([k,t,Icon])=>
+          <button key={k} type="button" aria-pressed={mode===k} onClick={()=>{change(k);fail('')}}><Icon size={16}/>{t}</button>)}
+      </div>}
+      <label className="field">公开实验名<input name="name" value={target?.name??name} readOnly={!!target} onChange={e=>setName(e.target.value)} maxLength={80} autoFocus={!target} placeholder="例如 图像检索 · 基线模型复现" required/></label>
+      {mode==='command'?<>
+        <label className="field">工作目录<div className="inline"><input name="cwd" maxLength={32000} required value={cwd} onChange={e=>setCwd(e.target.value)}/>
+          <button className="btn" type="button" onClick={browse}><FolderOpen/>浏览</button></div></label>
+        <label className="field">实验命令<input name="command" className="mono" required maxLength={32000} value={command} onChange={e=>setCommand(e.target.value)} placeholder={'D:\\Anaconda3\\python.exe train.py --epochs 20'}/></label>
+        <div className="helper"><SquareTerminal/>轮到后会在你的 Windows 会话中弹出实时输出终端。</div>
+      </>:mode==='manual'?<div className="instruction">
+        <div><b>1</b>轮到时会为你保留 {s.manualGraceMinutes||10} 分钟，届时可在 IDE 或 Notebook 中启动实验。</div>
+        <div><b>2</b>回到队列认领进程，进程退出后自动释放名额。</div>
+        <div><b>3</b>找不到进程时可「确认开始」，结束后请主动释放名额。</div>
+      </div>:<>
+        <label className="field">本账号的 GPU 计算进程<div className="inline">
+          <span className="select"><select value={candidate?choice:''} name="candidate" onChange={e=>setChoice(e.target.value)} required>
+            <option value="" disabled>{items.length?'选择要认领的进程':'暂无可认领的计算进程'}</option>
+            {items.map(p=><option key={keyOf(p)} value={keyOf(p)}>{p.program}　PID {p.pid}　会话 {p.sessionId}</option>)}
+          </select><ChevronDown size={15}/></span>
+          <button type="button" className="btn" onClick={()=>{refresh();stamp(true)}}><RefreshCw className={refreshing?'spin':''}/>刷新</button></div></label>
+        <div className="helper"><Info/>{s.mode==='demo'?'体验队列不连接真实显卡，认领进程需要共享服务。':target&&inSlot(target)?'认领后归入当前实验。进程退出会自动释放名额。':'按排队顺序登记，轮到前仍会监测队列外计算。进程退出后自动释放名额。'}</div>
+      </>}
+      {!target&&<label className="limit">最长运行时间<input type="number" name="minutes" min="0" step="1" max={s.maxMinutes||525600} value={limit} onChange={e=>setLimit(e.target.value)}/>分钟
+        <span>填 0 {s.maxMinutes?'使用管理员上限 '+s.maxMinutes+' 分钟':mode==='manual'?'认领后不限，未绑定默认 60 分钟':'不设上限'}</span></label>}
+      {target?<MailDelivery job={target}/>:<MailOptions mail={s.mail} manual={mode!=='command'} value={mail} change={v=>{updateMail(v);fail('')}} settings={()=>openSettings(true)}/>}
+      {(mailError||error)&&<div role="alert" className="form-error">{mailError||error}</div>}
+      <div className="modal-actions">
+        <button type="submit" className="btn primary" disabled={busy||!canSend}>{busy?'提交中…':mode==='adopt'?'确认认领':'提交排队'}</button></div>
+    </form>
+  </Modal>
+}
+
+export function Details({job:j,admin,act,close}:{job:Job;admin:boolean;act:Action;close:()=>void}){
+  const [log,setLog]=useState('正在读取…')
+  const [copied,setCopied]=useState(false)
+  const viewer=useRef<HTMLPreElement>(null)
+  const readable=j.kind==='command'&&j.mine
+  useEffect(()=>{
+    if(!readable)return
+    let disposed=false, timer=0, polling=false
+    async function poll(){
+      clearTimeout(timer)
+      if(polling||disposed||document.hidden)return
+      polling=true
+      try{
+        const r=await call('logs',{id:j.id})
+        if(!disposed)setLog(r.log||'暂无日志。')
+      }catch(e){if(!disposed)setLog((e as Error).message)}
+      polling=false
+      if(!disposed&&!document.hidden&&j.status==='running')timer=window.setTimeout(poll,2500)
+    }
+    document.addEventListener('visibilitychange',poll)
+    poll()
+    return ()=>{disposed=true;clearTimeout(timer);document.removeEventListener('visibilitychange',poll)}
+  },[j.id,j.status,readable])
+  const follow=useRef(true)
+  useEffect(()=>{const el=viewer.current;if(el&&follow.current)el.scrollTop=el.scrollHeight},[log])
+  return <Modal title="实验详情" wide close={close}>
+    <div className="detail-heading"><strong>{j.name}</strong><Status job={j}/></div>
+    <div className="details-grid">
+      <span>提交者<b>{j.user}</b></span><span>启动方式<b>{modeLabel(j)} {j.pid&&' · PID '+j.pid}</b></span>
+      <span>任务编号<button onClick={()=>{act('copy',j);setCopied(true)}}>{j.id}{copied?<Check/>:<Copy/>}</button></span>
+      <span>提交时间<b>{time(j.submittedAt,true)}</b></span>
+      <span>{j.status==='ready'?'请在此时间前启动':'开始时间'}<b>{time(j.readyUntil||j.startedAt,true)}</b></span>
+      <span>运行时长<b><JobTime job={j}/>{j.exitCode!=null?' · 退出码 '+j.exitCode:''}</b></span>
+    </div>
+    {j.reason&&<p className="muted">{j.reason}</p>}
+    <MailDelivery job={j}/>
+    {readable?<><div className="log-title"><SquareTerminal size={16}/>个人日志<span>最近 300 行</span></div>
+      <pre ref={viewer} onScroll={e=>{const p=e.currentTarget;follow.current=p.scrollHeight-p.clientHeight-p.scrollTop<20}}>{log}</pre></>:
+      <div className="instruction">{j.kind==='command'?'命令和日志仅提交者可见。':j.status==='ready'?'请从自己的应用启动实验，再认领计算进程或确认开始。':j.status==='running'?'实验输出保留在原程序。释放名额不会停止该进程。':'自行启动的实验由原程序保存输出。'}</div>}
+    <div className="detail-actions"><Actions job={j} admin={admin} act={act}/><button className="btn push" onClick={close}>关闭</button></div>
+  </Modal>
+}
+
+export function Confirm({op,job:j,close,run,busy}:{op:string;job:Job;close:()=>void;run:()=>void;busy:boolean}){
+  const name=op==='start'?'确认开始':op==='finish'?'释放名额':'取消任务'
+  const note=op==='start'?'请确认你已自行启动实验。未绑定进程时请主动释放名额，本次最长保留 '+(j.timeLimitMinutes||60)+' 分钟。':
+    op==='finish'?'释放后队列将继续派发。自行启动的程序会继续运行。':
+    j.kind==='manual'?'仅取消登记，自行启动的计算进程会继续运行。':j.status==='running'?'这会终止正在运行的实验及其子进程。':'该任务将从候排列表中移除。'
+  return <Modal title={name} close={close} locked={busy}><div className="confirm"><AlertTriangle size={20}/><div><b>{j.name}</b><p>{note}</p></div></div>
+    <div className="modal-actions"><button className="btn" disabled={busy} onClick={close} autoFocus>返回</button><button disabled={busy} className={'btn '+(op==='cancel'?'danger':'primary')} onClick={run}>{name}</button></div>
+  </Modal>
+}

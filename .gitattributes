@@ -1,0 +1,5 @@
+# Preserve the exact contents of the scripts and documents in the signed package.
+*.cmd -text
+*.ps1 -text
+*.md -text
+*.ico binary

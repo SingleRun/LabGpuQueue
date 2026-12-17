@@ -1,0 +1,54 @@
+.updates{display:grid;gap:18px;min-width:0}
+.release-overview,.release-actions,.release-version>div,.release-status,.release-job,.client-list>div,.file-picker,.policies label,.release-actions span{display:flex;align-items:center;gap:12px}
+.release-overview{padding:21px 24px;gap:16px;background:linear-gradient(115deg,color-mix(in srgb,var(--blue) 8%,var(--panel)),var(--panel) 75%)}
+.release-icon{display:grid;place-items:center;color:var(--blue-ink);width:50px;height:50px;border-radius:15px;background:var(--tint)}
+.release-version h2{font-size:18px}
+.release-version h2 span{font-weight:550;font-size:16px;color:var(--blue-ink);margin-left:4px}
+.release-version>div{font-size:12.5px;margin-top:5px;color:var(--muted)}
+.release-version i{width:3px;height:3px;border-radius:50%;background:var(--sub)}
+.release-status{background:var(--mint);color:var(--green);margin-left:auto;gap:7px;border-radius:24px;padding:6px 12px;font-size:12px;font-weight:600;white-space:nowrap}
+.release-status .lucide,.release-actions span .lucide{width:15px;height:15px}
+.release-status.pending{background:var(--peach);color:var(--amber)}
+.release-status.bad{background:var(--blush);color:var(--red)}
+.update-layout{display:grid;gap:18px;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:start}
+.release-plan,.release-load{padding:22px 23px}
+.updates .panel-title{padding:0;margin-bottom:18px;min-height:0}
+.updates .panel-title .lucide{color:var(--blue-ink)}
+.updates small,.file-picker small,.policies small{display:block;font-size:12px;color:var(--muted);font-weight:400;margin-top:3px}
+.file-picker{width:100%;justify-content:flex-start;white-space:normal;min-height:77px;border:1px dashed color-mix(in srgb,var(--blue) 47%,var(--line));padding:13px 15px;background:color-mix(in srgb,var(--tint) 45%,var(--panel));border-radius:12px;text-align:left}
+.file-picker:hover{background:var(--tint)}
+.file-picker>span,.release-job>div,.client-list>div>div{min-width:0}
+.file-picker>svg,.file-picker em{color:var(--blue-ink)}
+.file-picker.chosen>svg{color:var(--green)}
+.file-picker b,.release-job strong,.client-list b,.policies b{display:block;font-size:13px;font-weight:600}
+.file-picker em{font-style:normal;font-weight:600;font-size:13px;margin-left:auto;white-space:nowrap}
+.policies{min-width:0;padding:0;border:0;margin:21px 0 0;display:grid;gap:15px}
+.policies legend{padding:0 0 13px;font-size:12px;font-weight:600;color:var(--muted)}
+.policies label{align-items:flex-start;cursor:pointer}
+.policies label:has(input:disabled){opacity:.57;cursor:default}
+.policies input{margin:3px 0 0;accent-color:var(--blue);width:15px;height:15px}
+.release-actions{border-top:1px solid var(--line);margin-top:22px;padding-top:18px;flex-wrap:wrap;justify-content:space-between}
+.release-actions span{gap:6px;color:var(--muted);font-size:12px}
+.release-plan>p{margin-top:14px}
+.release-error{color:var(--red);font-size:13px}
+.planned p,.release-notes{font-size:13px;color:var(--muted);margin:9px 0 14px;overflow-wrap:anywhere;white-space:pre-line}
+.release-notes{background:var(--soft);padding:12px 15px;border-radius:10px;max-height:170px;overflow:auto}
+.release-banner>div{min-width:0;flex:1}
+.release-banner .release-notes{margin:10px 0 0}
+.release-banner .link{white-space:nowrap}
+.load-counts{display:flex;background:var(--soft);border-radius:12px;color:var(--muted);font-size:12px;text-align:center;padding:14px 0}
+.load-counts>div{flex:1}
+.load-counts>div+div{border-left:1px solid var(--line)}
+.load-counts b{display:block;font-size:22px;font-weight:600;color:var(--ink)}
+.release-job{border-bottom:1px solid var(--line);padding:17px 0 20px;margin-bottom:21px;overflow-wrap:anywhere}
+.release-job.free,.client-list .current{color:var(--green)}
+.release-job.free{font-size:13px}
+.client-list{max-height:320px;overflow:auto}
+.client-list>div{padding:10px 0;font-size:13px}
+.client-list>div+div{border-top:1px solid var(--fine)}
+.client-list>div>span:last-child{margin-left:auto;font-size:12px;white-space:nowrap}
+.client-list>div>span:not(.avatar,.current,.outdated){color:var(--muted)}
+.client-list .outdated{color:var(--amber)}
+.release-load>p{margin-top:14px}
+@media(max-width:1080px){.release-plan,.release-load{padding:17px}.update-layout{gap:14px}.release-actions .btn{margin-left:auto}}
+@media(max-width:825px){.update-layout{grid-template-columns:1fr}.release-overview{padding:16px}.release-version>div{font-size:12px}}

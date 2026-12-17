@@ -1,0 +1,537 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+
+namespace LabQueue
+{
+    public sealed class Record
+    {
+        public string id, sid, user, name, payload, status, submittedAt, startedAt, endedAt, reason;
+        public string kind="command", readyUntil, instance, program, yieldTo;
+        public int session, minutes;
+        public bool useDefaultManualLimit;
+        public MailSelection notify;
+        public string mailKey;
+        public MailTicket turnMail,endMail;
+        internal void NotifyTurn()
+        {
+            if(notify!=null && notify.ready && turnMail==null)turnMail=new MailTicket{deadline=readyUntil};
+        }
+        internal int? terminalPid;
+        internal bool Pending {get {return status=="queued" || status=="held";}}
+        internal bool Manual {get {return kind=="manual";}}
+        public int? exitCode, pid;
+        internal TaskInfo View(Caller c)
+        {
+            return new TaskInfo {id=id,user=user,name=name,status=status,submittedAt=submittedAt,startedAt=startedAt,
+                endedAt=endedAt,reason=reason,mine=sid==c.Sid,exitCode=exitCode,pid=pid,
+                kind=kind,readyUntil=readyUntil,program=program,terminalPid=sid==c.Sid?terminalPid:null,
+                notify=sid==c.Sid?notify:null,
+                readyDelivery=sid==c.Sid && turnMail!=null?turnMail.state:null,
+                finishDelivery=sid==c.Sid && endMail!=null?endMail.state:null,
+                timeLimitMinutes=minutes==0 ? (int?)null : minutes };
+        }
+    }
+
+    public sealed class Options
+    {
+        public int maxMinutes=0, manualGraceMinutes=10;
+        public string gpuUuid="";
+        public int windowSeconds=60, thresholdPercent=10;
+    }
+    public sealed class QueueState
+    {
+        public int version=1;
+        public bool paused;
+        public string lastSid;
+        public List<Record> jobs=new List<Record>();
+    }
+
+    internal sealed partial class Scheduler : IDisposable
+    {
+        readonly object gate=new object();
+        readonly string path;
+        readonly Options config;
+        readonly ActivityWindow activity;
+        readonly GpuTrend trend=new GpuTrend();
+        readonly UsageLedger ledger;
+        readonly MailCenter mail;
+        readonly FileStream single;
+        internal readonly QueueState state;
+        Experiment process;
+        ProcessWatch bound;
+        List<Outside> samples=new List<Outside>();
+        bool claimed, stopped;
+        string fault;
+        Card gpu;
+        public Scheduler(string dir,Options settings,ReleaseStore releases=null,bool trial=false)
+        {
+            store=releases;checking=trial;
+            LoadUpdates();
+            config=settings;
+            activity=new ActivityWindow(settings.windowSeconds,settings.thresholdPercent);
+            if(settings.maxMinutes<0 || settings.maxMinutes>525600) throw new InvalidDataException("maxMinutes 超出范围。");
+            if(settings.manualGraceMinutes<1 || settings.manualGraceMinutes>120) throw new InvalidDataException("manualGraceMinutes 应为 1 至 120。");
+            Directory.CreateDirectory(dir);
+            single=new FileStream(Path.Combine(dir,"server.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            path=Path.Combine(dir,"queue.json");
+            try
+            {
+                state=File.Exists(path)? Common.Parse<QueueState>(File.ReadAllText(path,Common.Utf8)):new QueueState();
+                if(state==null || state.version!=1 || state.jobs==null) throw new InvalidDataException("队列状态格式不受支持。");
+                ledger=new UsageLedger(dir,DateTime.UtcNow);
+                mail=new MailCenter(dir);
+                var j=Running;
+                if(checking && j!=null)throw new InvalidDataException("升级前必须释放当前名额。");
+                if(j!=null && !j.Manual) End(j,"interrupted",null,"调度器上次中断，实验未自动重跑。");
+                if(j!=null && j.Manual && j.pid.HasValue)
+                {
+                    bound=Native.Watch(j.pid.Value,j.sid,j.instance);
+                    if(bound==null) End(j,"released",null,"重启后未找到原认领进程，已释放名额。");
+                }
+                if(!checking)Save();
+            }
+            catch { Release(); single.Dispose(); throw; }
+        }
+
+        void Save()
+        {
+            try
+            {
+                // Only finished history is bounded. Never evict a waiting experiment.
+                var expired=state.jobs.Where(j=>j.endedAt!=null).OrderByDescending(j=>j.endedAt).Skip(150).ToList();
+                foreach(var j in expired) state.jobs.Remove(j);
+                var bytes=Common.Utf8.GetBytes(Common.Json(state));
+                string tmp=path+".tmp";
+                using(var file=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None))
+                { file.Write(bytes,0,bytes.Length); file.Flush(true); }
+                if(File.Exists(path)) File.Replace(tmp,path,null);
+                else File.Move(tmp,path);
+                fault=null;
+            }
+            catch(Exception ex)
+            {
+                fault="保存队列失败，已停止派发。请管理员检查磁盘和权限。";
+                throw new IOException(fault,ex);
+            }
+        }
+        void End(Record j,string status,int? exit,string reason)
+        {
+            if(j.status=="running")
+            {
+                var now=DateTime.UtcNow;
+                ledger.Account(j,now);
+                ledger.Flush(now,true);
+            }
+            j.status=status; j.endedAt=Common.Now(); j.reason=reason; j.exitCode=exit;
+            if(j.notify!=null && j.notify.Includes(status) && j.endMail==null)j.endMail=new MailTicket();
+            j.payload=null; j.pid=null; j.instance=null; j.readyUntil=null; j.yieldTo=null;
+        }
+        internal Record Running { get {return state.jobs.SingleOrDefault(j=>j.status=="running" || j.status=="ready");} }
+        internal List<Record> Waiting()
+        {
+            var list=state.jobs.Where(j=>j.status=="queued").ToList();
+            if(list.Count>1 && list[0].sid==state.lastSid)
+            {
+                // A user who explicitly went to the back must not bounce to the front.
+                int n=list.FindIndex(1,j=>j.yieldTo!=list[0].id);
+                if(n>0) {var next=list[n]; list.RemoveAt(n); list.Insert(0,next);}
+            }
+            return list;
+        }
+        void ToBack(Record entry,string status)
+        {
+            state.jobs.Remove(entry);
+            entry.status=status;entry.readyUntil=null;
+            var prior=state.jobs.FirstOrDefault(j=>j.status=="queued" && j.sid==state.lastSid);
+            entry.yieldTo=prior==null?null:prior.id;
+            state.jobs.Add(entry);
+        }
+        public void Observe(Card card, EngineSample usage=null)
+        {
+            lock(gate)
+            {
+                if(stopped || frozen)return;
+                if(checking){gpu=card;return;}
+                ledger.Observe(card,usage,DateTime.UtcNow);
+                if(process!=null) card.outside.RemoveAll(p=>process.Contains(p.pid));
+                var current=Running;
+                if(bound!=null && bound.Alive && current!=null)
+                    card.outside.RemoveAll(p=>p.pid==current.pid);
+                // Keep verified personal candidates even while the alert window warms up.
+                samples=card.outside.Where(p=>p.ownerSid!=null && p.instance!=null).ToList();
+                activity.Filter(card,usage,DateTime.UtcNow);
+                trend.Add(card);
+                gpu=card;
+                // A pending claim should not lock the waiting quota after its process exits.
+                bool changed=false;
+                foreach(var job in state.jobs.Where(j=>j.Manual && j.Pending && j.pid.HasValue))
+                {
+                    if(samples.Any(p=>p.pid==job.pid && p.instance==job.instance && p.ownerSid==job.sid)) continue;
+                    using(var probe=Native.Watch(job.pid.Value,job.sid,job.instance))
+                    {
+                        if(probe!=null) continue;
+                        End(job,"released",null,"等待认领的进程已退出或身份已变更，已归还候排名额。");
+                        changed=true;
+                    }
+                }
+                if(changed) Save();
+            }
+        }
+        string DeviceError()
+        {
+            if(gpu==null) return "正在检测 GPU";
+            if(gpu.error!=null) return "GPU 检测失败，稍后重试";
+            if((DateTime.UtcNow-Common.Date(gpu.sampledAt)).TotalSeconds>25) return "GPU 检测数据已过期";
+            return null;
+        }
+        string Blocked()
+        {
+            if(fault!=null) return fault;
+            if(UpdateBlock!=null)return UpdateBlock;
+            if(state.paused) return "管理员已暂停派发";
+            return DeviceError(); // Outside processes are informational only.
+        }
+        Reply Duplicate(Caller caller,Record existing)
+        {
+            var reply=Reply.Fail("already_queued","这个 Windows 账号已有一个候排任务，暂停排队也会保留名额。");
+            reply.task=existing.View(caller);
+            if(existing.status=="queued") reply.task.position=Waiting().IndexOf(existing)+1;
+            return reply;
+        }
+        Reply Enqueue(Caller caller,Request req,out Record entry)
+        {
+            entry=null;
+            string name=Common.Clean(req.name,81);
+            bool manual=req.kind=="manual" || req.op=="adopt";
+            if(name.Length<1 || name.Length>80 || (req.kind!=null && req.kind!="command" && req.kind!="manual") ||
+               (manual ? req.payload!=null : String.IsNullOrEmpty(req.payload) || req.payload.Length>Common.MaxPayload) ||
+               req.minutes<0 || req.minutes>525600 || caller.Session<=0)
+                return Reply.Fail("invalid","请在 Windows 交互会话中提交 1 至 80 字的实验名并检查启动方式和时限。");
+            var existing=state.jobs.FirstOrDefault(j=>j.sid==caller.Sid && j.Pending);
+            if(existing!=null) return Duplicate(caller,existing);
+            if(state.jobs.Count(j=>j.Pending)>=96) return Reply.Fail("full","队列已满，请稍后重试。");
+            int mins=req.minutes;
+            if(config.maxMinutes>0 && (mins==0 || mins>config.maxMinutes)) mins=config.maxMinutes;
+            entry=new Record {id=Guid.NewGuid().ToString("N").Substring(0,16),name=name,sid=caller.Sid,user=caller.Name,
+                kind=manual?"manual":"command",session=caller.Session,payload=req.payload,status="queued",submittedAt=Common.Now(),minutes=mins};
+            var error=mail.Bind(caller.Sid,entry,req.notify);
+            if(error!=null)return error;
+            state.jobs.Add(entry);
+            return null;
+        }
+        void StartManual(Record job,ProcessWatch watch)
+        {
+            if(job.Pending)job.NotifyTurn();
+            if(job.status!="running") job.startedAt=Common.Now();
+            job.status="running";job.readyUntil=null;job.yieldTo=null;
+            state.lastSid=job.sid;
+            bound=watch;
+            if(watch==null)
+            {
+                if(job.minutes==0) {job.useDefaultManualLimit=true;job.minutes=60;}
+                return;
+            }
+            if(job.useDefaultManualLimit) {job.minutes=0;job.useDefaultManualLimit=false;}
+            var pid=job.pid.Value;
+            var sample=samples.FirstOrDefault(p=>p.pid==pid && p.instance==job.instance);
+            if(sample!=null)
+            {
+                samples.Remove(sample);
+                activity.Forget(sample);
+                if(sample.observedSeconds<gpu.windowSeconds && gpu.observing>0) gpu.observing--;
+            }
+            gpu.outside=gpu.outside.Where(p=>p.pid!=pid).ToList();
+            gpu.unmeasured=gpu.unmeasured.Where(p=>p.pid!=pid).ToList();
+            if(gpu.unmeasured.Count==0) gpu.counterWarning=null;
+        }
+        Reply Adopt(Caller caller,Request req,ref Record entry)
+        {
+            if(DeviceError()!=null) return Reply.Fail("gpu_error",DeviceError());
+            if(caller.Session<=0) return Reply.Fail("denied","请在本人的 Windows 登录会话中认领进程。");
+            var sample=samples.FirstOrDefault(p=>p.pid==req.pid && p.instance==req.instance && p.ownerSid==caller.Sid);
+            if(sample==null || (process!=null && process.Contains(req.pid)))
+                return Reply.Fail("not_candidate","未找到本人可认领的 GPU 进程。请刷新后核对 PID 和账号。");
+            if(req.id!=null && entry==null) return Reply.Fail("not_found","任务不存在。");
+            if(entry!=null)
+            {
+                if(entry.sid!=caller.Sid) return Reply.Fail("denied","只能认领到自己的实验。");
+                if(!entry.Manual || entry.pid!=null || (entry.status!="ready" && entry.status!="running" && entry.status!="queued"))
+                    return Reply.Fail("invalid_state","只能绑定本人尚未认领进程的自行启动任务。");
+                if(req.name!=null || req.minutes!=0 || req.notify!=null) return Reply.Fail("invalid","绑定已有任务时沿用原有的名称、时限和邮件提醒。");
+                if(entry.status=="ready" && Common.Date(entry.readyUntil)<=DateTime.UtcNow)
+                    return Reply.Fail("expired","启动时间已过，请重新排队。");
+            }
+            if(state.jobs.Any(j=>j.Pending && j.pid==req.pid && j.instance==req.instance))
+                return Reply.Fail("already_claimed","此进程已有认领申请，轮到后会自动归入队列。");
+            var watch=Native.Watch(req.pid,caller.Sid,req.instance);
+            if(watch==null) return Reply.Fail("process_changed","进程已退出或身份发生变化，请重新选择。");
+            try
+            {
+                if(entry==null)
+                {
+                    var slot=Running;
+                    if(slot!=null && slot.sid==caller.Sid && slot.Manual && !slot.pid.HasValue)
+                        return Reply.Fail("use_existing","请认领到已轮到的任务 "+slot.id+"。");
+                    var error=Enqueue(caller,req,out entry);
+                    if(error!=null) return error;
+                }
+                entry.pid=req.pid;entry.instance=req.instance;entry.program=sample.program;
+                if(entry==Running || (Running==null && Blocked()==null && Waiting().FirstOrDefault()==entry))
+                {
+                    StartManual(entry,watch);
+                    watch=null;
+                }
+                Save();
+                return null;
+            }
+            finally {if(watch!=null) watch.Dispose();}
+        }
+        public Reply Handle(Caller caller,Request req)
+        {
+            if(req!=null && req.op=="update-publish")return Publish(caller,req);
+            lock(gate)
+            {
+                if(stopped) return Reply.Fail("stopping","服务正在停止。");
+                if(req==null || String.IsNullOrEmpty(req.op)) return Reply.Fail("invalid","缺少操作。");
+                if(req.op=="client")return new Reply{update=UpdateStatus(caller,req)};
+                if((checking || frozen) && req.op!="status" && req.op!="get" && req.op!="usage")
+                    return Reply.Fail("maintenance","调度服务正在更新，请稍后按原任务编号查询。");
+                if(req.op=="update-cancel")return CancelUpdate(caller,req.target);
+                if(req.op.StartsWith("mail-",StringComparison.Ordinal))return mail.Configure(caller,req);
+                var reply=new Reply {user=caller.Name,admin=caller.Admin,mode=Common.Demo?"demo":"service",
+                    maxMinutes=config.maxMinutes,manualGraceMinutes=config.manualGraceMinutes};
+                var entry=state.jobs.FirstOrDefault(j=>j.id==req.id);
+                if(req.op=="fetch")
+                {
+                    if(entry==null || entry.Manual || entry.status!="running" || entry.sid!=caller.Sid || process==null ||
+                       process.Pid!=caller.Pid || process.Exited || claimed) return Reply.Fail("denied","不是已获调度的执行进程。");
+                    claimed=true;
+                    reply.payload=entry.payload;reply.gpuUuid=activeUuid;
+                    return reply;
+                }
+                if(req.op=="usage" || (req.op=="status" && req.includeUsage))
+                {
+                    var now=DateTime.UtcNow;
+                    int year=UsageLedger.Local(now).Year;
+                    if(req.year!=0 && (req.year<year-4 || req.year>year))
+                        return Reply.Fail("invalid","可查询今年及此前四个自然年的用量。");
+                    ledger.Account(Running,now);
+                    reply.usage=ledger.Snapshot(caller.Sid,now,req.year,req.calendarView && req.op=="status");
+                    if(req.op=="usage") return reply;
+                }
+                if(fault!=null && req.op!="status" && req.op!="get") return Reply.Fail("storage_error",fault);
+                Reply error;
+                switch(req.op)
+                {
+                    case "submit":
+                        error=Enqueue(caller,req,out entry);
+                        if(error!=null) return error;
+                        try {Save();} catch {state.jobs.Remove(entry);throw;}
+                        break;
+                    case "adopt":
+                        error=Adopt(caller,req,ref entry);
+                        if(error!=null) return error;
+                        if(entry.Pending) reply.message="认领申请已排队。轮到后自动归入队列，等待期间仍按队列外计算监测。";
+                        break;
+                    case "move-last":case "hold":case "unhold":
+                        if(entry==null) return Reply.Fail("not_found","没有该任务，或记录已过期。");
+                        if(entry.sid!=caller.Sid) return Reply.Fail("denied","只能调整自己的候排任务。");
+                        if(entry.status!=(req.op=="unhold"?"held":"queued"))
+                            return Reply.Fail("invalid_state","任务状态已变更。只能调整候排任务，暂停的任务请先恢复。");
+                        ToBack(entry,req.op=="hold"?"held":"queued");
+                        Save();break;
+                    case "start":
+                        if(entry==null) return Reply.Fail("not_found","没有该任务。");
+                        if(entry.sid!=caller.Sid) return Reply.Fail("denied","只能确认自己的任务。");
+                        if(!entry.Manual || entry.status!="ready" || Common.Date(entry.readyUntil)<=DateTime.UtcNow)
+                            return Reply.Fail("invalid_state","仅轮到的自行启动任务可以确认开始。");
+                        StartManual(entry,null);
+                        Save();break;
+                    case "finish":
+                        if(entry==null) return Reply.Fail("not_found","没有该任务。");
+                        if(entry.sid!=caller.Sid) return Reply.Fail("denied","只能完成自己的任务。");
+                        if(!entry.Manual || entry!=Running) return Reply.Fail("invalid_state","仅自行启动的在用名额可以释放。");
+                        Release();
+                        End(entry,"released",null,"提交者已释放名额，外部进程由本人管理。");
+                        Save();break;
+                    case "cancel":
+                        if(entry==null) return Reply.Fail("not_found","没有该任务，或记录已过期。");
+                        if(caller.Sid!=entry.sid && !caller.Admin) return Reply.Fail("denied","只能取消自己的任务。");
+                        if(!entry.Pending && entry!=Running) return Reply.Fail("finished","任务已结束。");
+                        if(entry==Running) Release();
+                        End(entry,"cancelled",null,(caller.Sid==entry.sid?"由提交者取消":"由管理员取消")+
+                            (entry.Manual?"，自行启动的进程不受影响。":""));
+                        Save();break;
+                    case "pause":case "resume":
+                        if(!caller.Admin) return Reply.Fail("denied","需要提升权限的管理员终端。");
+                        state.paused=req.op=="pause";Save();break;
+                    case "get":
+                        if(entry==null) return Reply.Fail("not_found","没有该任务，或记录已过期。");
+                        break;
+                    case "status":break;
+                    default:return Reply.Fail("unknown_op","不支持此操作。");
+                }
+                reply.paused=state.paused;reply.block=Blocked();
+                var pending=Waiting();
+                if(req.op=="status")
+                {
+                    reply.update=UpdateStatus(caller,req);
+                    reply.mail=mail.View(caller,req.mailDetails);
+                    reply.gpu=gpu;
+                    reply.candidates=DeviceError()!=null?new List<Outside>():
+                        samples.Where(p=>p.ownerSid==caller.Sid && !state.jobs.Any(j=>j.Pending &&
+                            j.pid==p.pid && j.instance==p.instance)).ToList();
+                    // Never turn monitoring into a cross-account list of claimable processes.
+                    reply.monitorCandidates=reply.candidates.Where(p=>p.candidateReason!=null && !gpu.outside.Contains(p)).ToList();
+                    if(req.includeTrend)reply.trend=trend.Since(DateTime.UtcNow.AddSeconds(-60));
+                    reply.tasks=new List<TaskInfo>();
+                    var current=Running;
+                    if(current!=null) reply.tasks.Add(current.View(caller));
+                    for(int i=0;i<pending.Count;i++)
+                    {
+                        var item=pending[i].View(caller);item.position=i+1;reply.tasks.Add(item);
+                    }
+                    foreach(var held in state.jobs.Where(j=>j.status=="held")) reply.tasks.Add(held.View(caller));
+                    if(!req.activeOnly)
+                        foreach(var past in state.jobs.Where(j=>j.endedAt!=null).OrderByDescending(j=>j.endedAt))
+                            reply.tasks.Add(past.View(caller));
+                }
+                else if(entry!=null)
+                {
+                    reply.task=entry.View(caller);
+                    if(entry.status=="queued") reply.task.position=pending.IndexOf(entry)+1;
+                }
+                return reply;
+            }
+        }
+        string activeUuid;
+        void Release()
+        {
+            if(process!=null) {process.Dispose();process=null;}
+            if(bound!=null) {bound.Dispose();bound=null;}
+            claimed=false;activeUuid=null;
+        }
+        bool CheckCurrent(Record current)
+        {
+            var age=DateTime.UtcNow-Common.Date(current.startedAt);
+            if(current.Manual)
+            {
+                if(current.status=="ready" && DateTime.UtcNow>=Common.Date(current.readyUntil))
+                    End(current,"timed_out",null,"未在保留时间内确认开始或认领进程，已释放名额。");
+                else if(current.status=="ready") return false;
+                else if(bound!=null && !bound.Alive)
+                    End(current,"released",null,"认领进程已退出，已自动释放名额。");
+                else if(current.minutes>0 && age.TotalMinutes>=current.minutes)
+                    End(current,"timed_out",null,"使用时间已到，仅释放名额，未停止外部进程。");
+                else return false;
+            }
+            else if(process==null) End(current,"interrupted",null,"执行进程未启动。");
+            else if(process.Exited)
+            {
+                int exit=process.ExitCode;
+                if(!claimed) End(current,"failed",exit,"执行进程未能领取任务，请检查会话及安装。");
+                else End(current,exit==0?"succeeded":"failed",exit,exit==0?null:"实验退出码 "+exit+"，请查看个人日志。");
+            }
+            else if(!claimed && age.TotalSeconds>35) End(current,"failed",null,"执行进程领取任务超时。");
+            else if(current.minutes>0 && age.TotalMinutes>=current.minutes) End(current,"timed_out",null,"已达到运行时限。");
+            else return false;
+            Release();Save();return true;
+        }
+        public void Tick()
+        {
+            lock(gate)
+            {
+                if(stopped) return;
+                if(fault!=null) Save();
+                if(Maintenance())return;
+                var current=Running;
+                var now=DateTime.UtcNow;
+                ledger.Account(current,now);
+                ledger.Flush(now);
+                if(current!=null && !CheckCurrent(current)) return;
+                if(Blocked()!=null) return;
+                var next=Waiting().FirstOrDefault();
+                if(next==null) return;
+                if(next.Manual)
+                {
+                    if(next.pid.HasValue)
+                    {
+                        var watch=Native.Watch(next.pid.Value,next.sid,next.instance);
+                        if(watch==null)
+                            End(next,"released",null,"原进程已退出或身份已变更，未占用队列名额。");
+                        else StartManual(next,watch);
+                    }
+                    else
+                    {
+                        next.status="ready";next.startedAt=Common.Now();state.lastSid=next.sid;
+                        next.readyUntil=DateTime.UtcNow.AddMinutes(config.manualGraceMinutes).ToString("o");
+                        next.NotifyTurn();
+                    }
+                    Save();return;
+                }
+                next.status="running";next.startedAt=Common.Now();state.lastSid=next.sid;
+                // Commit before creating the process. A restart never launches the same task twice.
+                Save();
+                try
+                {
+                    activeUuid=gpu.uuid;
+                    process=Experiment.Start(next);
+                    next.pid=process.Pid;next.terminalPid=process.TerminalPid;
+                    next.NotifyTurn();
+                }
+                catch(Exception ex)
+                {
+                    Release();
+                    End(next,"failed",null,"启动失败。"+Common.Clean(ex.Message,200));Save();
+                }
+                if(next.turnMail!=null)Save();
+            }
+        }
+        internal bool DeliverOne(Action<Letter> deliver)
+        {
+            Letter work;
+            int version;
+            lock(gate)
+            {
+                if(stopped || checking || frozen || fault!=null)return false;
+                bool changed;
+                work=mail.Take(state.jobs,out changed);
+                version=mail.Generation;
+                if(work==null){if(changed)Save();return false;}
+            }
+            string error=null;
+            bool retry=false;
+            try{deliver(work);}
+            catch(MailFailure ex){error=ex.Message;retry=ex.Retry;}
+            catch(System.Security.Authentication.AuthenticationException){error="邮件服务器 TLS 证书或安全连接验证失败。";}
+            catch{error="无法连接学校邮件服务器，请检查网络后重试。";retry=true;}
+            lock(gate)
+            {
+                if(!stopped && mail.Complete(work,version,error,retry))Save();
+            }
+            return true;
+        }
+        public void Dispose()
+        {
+            lock(gate)
+            {
+                if(stopped) return;
+                stopped=true;
+                try
+                {
+                    var current=Running;
+                    ledger.Account(current,DateTime.UtcNow);
+                    ledger.Flush(DateTime.UtcNow,true);
+                    Release();
+                    if(current!=null && !current.Manual) End(current,"interrupted",null,"服务停止，实验未自动重跑。");
+                    Save();
+                }
+                finally {single.Dispose();}
+            }
+        }
+    }
+}

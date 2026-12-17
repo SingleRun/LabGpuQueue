@@ -1,0 +1,39 @@
+# Build output and Windows release packages
+/dist/
+/ui/dist/
+*.zip
+*.zip.tmp
+*.pdb
+bin/
+obj/
+
+# Local dependencies, caches and test output
+node_modules/
+.pnpm-store/
+__pycache__/
+*.py[cod]
+*.tsbuildinfo
+*.log
+/captures/
+/TestResults/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.local
+*.key
+*.pem
+*.pfx
+*.p12
+*.snk
+
+# Editors and operating systems
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+.DS_Store
