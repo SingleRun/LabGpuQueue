@@ -106,8 +106,8 @@ export function Outside({state:s,claim}:{state:Snapshot;claim:(p:ProcessInfo)=>v
   const candidateCount=rows.length-sustained.size
   return <section className="panel outside">
     <div className="panel-title"><h2>{local?'持续计算进程':'队列外计算'}</h2>
-      <span className="count">{local?sustained.size:rows.length}</span>
-      {local&&candidateCount>0&&<span className="subtle">候选 {candidateCount}</span>}
+      <span className="count">{sustained.size}</span>
+      {candidateCount>0&&<span className="subtle">候选 {candidateCount}</span>}
       <span className="subtle push">{g?.averagePercent!=null&&<>整卡 {g.windowSeconds} 秒均值 {g.averagePercent}%　·　</>}60 秒进程均值 ≥ {g?.thresholdPercent||10}%</span></div>
     {rows.length?<table><thead><tr><th>用户</th><th>进程</th><th>PID</th><th>会话</th><th>进程均值</th><th>状态</th>{!local&&<th/>}</tr></thead>
     <tbody>{rows.map(p=>{
@@ -121,7 +121,7 @@ export function Outside({state:s,claim}:{state:Snapshot;claim:(p:ProcessInfo)=>v
       const candidate=!warning&&!pending&&!extra
       return <tr key={keyOf(p)} data-process={warning?'sustained':pending?'pending':'candidate'}><td><span className="owner" title={p.user+(p.attribution==='session'?'（按会话推定）':'')}><Avatar user={p.user}/><span className="truncate">{shortName(p.user)}</span></span></td>
         <td title={p.program} className="truncate">{p.program}</td><td>{p.pid}</td><td>{p.sessionId}</td>
-        <td>{p.averagePercent==null?'—':p.averagePercent+'%'}</td>
+        <td title={candidate||p.candidateReason==='warming_up'?hint:undefined}>{p.averagePercent!=null?p.averagePercent.toFixed(2)+'%':'—'}</td>
         <td><span title={candidate?hint:undefined} className={'badge '+(warning?(local?'running':'alert'):candidate?'queued':'neutral')}>
           {warning?(local?'持续计算':'疑似队列外'):pending?'待认领':extra?processKind(p)+' · 可认领':'候选持续计算进程'}
         </span></td>

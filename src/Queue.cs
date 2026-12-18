@@ -269,8 +269,9 @@ namespace LabQueue
             {
                 samples.Remove(sample);
                 activity.Forget(sample);
-                if(sample.candidateReason!=null && sample.observedSeconds<gpu.windowSeconds && gpu.observing>0) gpu.observing--;
             }
+            gpu.monitoring.RemoveAll(p=>p.pid==pid);
+            gpu.observing=gpu.monitoring.Count(p=>p.candidateReason=="warming_up");
             gpu.outside=gpu.outside.Where(p=>p.pid!=pid).ToList();
             gpu.unmeasured=gpu.unmeasured.Where(p=>p.pid!=pid).ToList();
             if(gpu.unmeasured.Count==0) gpu.counterWarning=null;
@@ -416,7 +417,7 @@ namespace LabQueue
                         .ThenBy(p=>p.program,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.pid).ToList();
                     // Never turn monitoring into a cross-account list of claimable processes.
                     reply.candidates=personal.Where(Eligible).ToList();
-                    reply.monitorCandidates=personal.Where(p=>p.candidateReason!=null && p.gpuType!="C+G" && p.gpuType!="G").ToList();
+                    reply.monitorCandidates=DeviceError()==null?gpu.monitoring.ToList():new List<Outside>();
                     if(req.includeTrend)reply.trend=trend.Since(DateTime.UtcNow.AddSeconds(-60));
                     reply.tasks=new List<TaskInfo>();
                     var current=Running;

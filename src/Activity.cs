@@ -138,10 +138,10 @@ namespace LabQueue
         }
         static string Key(Outside p){return (p.ownerSid??p.user)+"/"+p.sessionId+"/"+p.pid+"/"+p.instance;}
         public void Forget(Outside item){starts.Remove(Key(item));}
-        double Average(long now,int seconds,string key)
+        double Average(long now,long duration,string key)
         {
             var totals=new EngineLoad();
-            long duration=seconds*TimeSpan.TicksPerSecond,start=now-duration;
+            long start=now-duration;
             foreach(var frame in frames)
             {
                 if(frame.to<=start)continue;
@@ -153,9 +153,8 @@ namespace LabQueue
         }
         public List<Outside> Monitor(Card card,EngineSample usage,DateTime now)
         {
-            var detected=card.outside;
             Filter(card,usage,now);
-            return detected.Where(p=>p.candidateReason!=null).ToList();
+            return card.monitoring;
         }
         public void Filter(Card card,EngineSample usage,DateTime now){FilterAt(card,usage,now.Ticks);}
         public void FilterAt(Card card,EngineSample usage,long now)
@@ -164,6 +163,7 @@ namespace LabQueue
             card.windowSeconds=window;card.thresholdPercent=threshold;card.averagePercent=null;
             var detected=card.outside.Concat(card.graphics).ToList();
             card.graphics.Clear();card.outside=new List<Outside>();
+            card.monitoring.Clear();card.observing=0;
             bool valid=card.error==null && usage!=null && !String.IsNullOrEmpty(card.uuid);
             if(!valid || device!=card.uuid || !previous.HasValue || now<=previous.Value || now-previous.Value>15*second)
             {
@@ -174,7 +174,7 @@ namespace LabQueue
                 frames.Add(new Interval{from=previous.Value,to=now,total=usage.total});
                 long cutoff=now-Math.Max(window,processWindow)*second;
                 frames.RemoveAll(f=>f.to<=cutoff);
-                if(now-frames[0].from>=window*second)card.averagePercent=Math.Round(Average(now,window,null),1);
+                if(now-frames[0].from>=window*second)card.averagePercent=Math.Round(Average(now,window*second,null),1);
             }
             previous=now;device=card.uuid;
             var next=new Dictionary<string,long>();
@@ -188,7 +188,7 @@ namespace LabQueue
                     Double.IsNaN(load.Peak) || Double.IsInfinity(load.Peak))
                 {
                     p.candidateReason="no_counter";
-                    if(compute)card.unmeasured.Add(p);
+                    if(compute){card.unmeasured.Add(p);card.monitoring.Add(p);}
                     // A subsequent valid counter delta starts at this observation.
                     if(card.error==null)next[key]=now;
                     continue;
@@ -200,16 +200,21 @@ namespace LabQueue
                 p.observedSeconds=(int)Math.Min(processWindow,(now-start)/second);
                 if(p.observedSeconds<processWindow)
                 {
+                    // Only measured intervals contribute to the preview. Qualification still needs a full window.
+                    if(now>start)p.averagePercent=Math.Round(Average(now,now-start,key),2);
                     p.candidateReason="warming_up";
-                    if(compute)card.observing++;
+                    // Avoid listing idle desktop windows while allowing active mixed/graphics workloads.
+                    if(compute || load.Peak>=threshold)card.monitoring.Add(p);
                     continue;
                 }
-                double mean=Average(now,processWindow,key);
+                double mean=Average(now,processWindow*second,key);
                 p.processAveragePercent=mean;p.averagePercent=Math.Round(mean,2);
                 p.candidateReason=mean>=threshold?null:"below_threshold";
                 if(mean>=threshold)card.outside.Add(p);
+                else if(compute)card.monitoring.Add(p);
             }
             starts=next;
+            card.observing=card.monitoring.Count(p=>p.candidateReason=="warming_up");
             if(card.unmeasured.Count>0 && card.counterWarning==null)card.counterWarning="部分计算进程缺少计数器，暂不判断。";
         }
     }

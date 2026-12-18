@@ -218,6 +218,18 @@ namespace LabQueue
                 pid==42 && node==10 && !EngineCounters.Identify("pid_42_luid_0x00000000_0x000106D3_phys_0_eng_10_engtype_Copy",prefix,out pid,out node),
                 "filter integrated and virtual GPUs even when the same PID uses both");
             var t=DateTime.UtcNow; var avg=new ActivityWindow(60,10);
+            var preview=new ActivityWindow(60,10);
+            preview.Filter(Sample(17),Load(17,100),t);
+            foreach(int sec in new[]{9,21,36})preview.Filter(g=Sample(17),Load(17,sec==9?97:100),t.AddSeconds(sec));
+            var partialMean=g.monitoring.Single();
+            Check(partialMean.averagePercent==99.25 && partialMean.observedSeconds==36 &&
+                !partialMean.processAveragePercent.HasValue && !g.outside.Any(),
+                "36-second weighted preview shows 99.25 percent without early qualification");
+            preview.Filter(g=Sample(17),null,t.AddSeconds(39));
+            Check(!g.monitoring.Single().averagePercent.HasValue,"missing counters discard the preview");
+            preview.Filter(g=Sample(17),Load(17,0),t.AddMilliseconds(42250));
+            preview.Filter(g=Sample(17),Load(17,100),t.AddMilliseconds(43000));
+            Check(g.monitoring.Single().averagePercent==18.75,"preview weights fractional intervals after a counter reset");
             var observed=new ActivityWindow(6,10);
             var warm=Sample(7);
             Check(observed.Monitor(warm,null,t).Single().candidateReason=="no_counter" && !warm.outside.Any(),
@@ -290,10 +302,33 @@ namespace LabQueue
                     outside=new List<Outside>{new Outside{pid=55,user="a",instance="first",ownerSid="sid-a"},
                         new Outside{pid=66,user="b",instance="other",ownerSid="sid-b"}}},Load(55,12,66,12));
                 status=q.Handle(User("a"),new Request{op="status",activeOnly=true,includeTrend=true});
-                Check(status.trend.Single().gpuUtilization==24 && status.monitorCandidates.Single().pid==55 &&
+                Check(status.trend.Single().gpuUtilization==24 && status.gpu.observing==2 && status.monitorCandidates.Select(p=>p.pid).SequenceEqual(new[]{55,66}) &&
                     !status.candidates.Any() && !status.gpu.outside.Any() &&
-                    q.Handle(User("c"),new Request{op="status"}).monitorCandidates.Count==0,
-                    "service trend is opt-in and unconfirmed lists retain caller ownership");
+                    q.Handle(User("c"),new Request{op="status"}).monitorCandidates.Count==2,
+                    "shared warming rows match the machine count without granting claim rights");
+                var peer=User("c");
+                for(int elapsedSec=0;elapsedSec<=60;elapsedSec+=3)
+                {
+                    var card=Gpu.Simulation();
+                    card.outside.Add(new Outside{pid=55,user="a",instance="first",ownerSid="sid-a",gpuType="C"});
+                    card.graphics.Add(new Outside{pid=66,user="b",instance="mixed",ownerSid="sid-b",gpuType="C+G"});
+                    card.graphics.Add(new Outside{pid=77,user="b",instance="idle",ownerSid="sid-b",gpuType="G"});
+                    q.ObserveAt(card,Load(55,3,66,70,77,0),elapsedSec*TimeSpan.TicksPerSecond);
+                    if(elapsedSec==27){
+                        var shared=Op(q,peer,"status");
+                        Check(shared.gpu.observing==2 && shared.monitorCandidates.Count==2 &&
+                            shared.monitorCandidates.All(p=>p.observedSeconds==27 && p.pid!=77) &&
+                            !shared.candidates.Any() && !shared.gpu.outside.Any(),
+                            "peer sees sampling progress for compute and busy mixed PIDs, excluding idle graphics");
+                    }
+                }
+                var final=Op(q,peer,"status");
+                Check(final.gpu.observing==0 && final.monitorCandidates.Single().pid==55 &&
+                    final.gpu.outside.Single().pid==66 && !final.candidates.Any() &&
+                    Op(q,User("b"),"status").candidates.Single().pid==66,
+                    "promotion replaces the candidate once and only the verified owner can claim");
+                q.Observe(Gpu.Simulation());
+                Check(!Op(q,peer,"status").monitorCandidates.Any(),"disappearing processes leave no stale candidates");
             }
         }
         static Request Manual(string title)

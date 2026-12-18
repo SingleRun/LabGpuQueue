@@ -65,6 +65,7 @@ namespace LabQueue
         // Keep graphics separate until usage accounting finishes. Do not
         // credit idle desktop redraws to the heatmap or to another PID's alert.
         internal readonly List<Outside> graphics=new List<Outside>();
+        internal readonly List<Outside> monitoring=new List<Outside>();
     }
     public sealed class Reply
     {

@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param([switch]$Tests,[switch]$Package,[switch]$InitializePublisher,[switch]$DesktopCompatible,
-    [string]$ReleaseNotes='自动执行命令时可选择是否显示 CMD 输出窗口，默认显示。后台运行仍保留个人日志。CLI 支持 --no-terminal，MCP 支持 showTerminal。需完整更新调度服务和客户端。')
+    [string]$ReleaseNotes='候选进程均值显示已采样时段的 GPU 平均占用率，悬停查看采样进度。告警和认领仍需完整的 60 秒采样。需完整更新调度服务和客户端。')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

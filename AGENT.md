@@ -115,7 +115,7 @@ MCP 1.2.0 的 `gpu_submit` 和新建认领的 `gpu_claim` 支持以下参数。�
 | `smClockMHz`、`memoryClockMHz` | SM 频率和显存频率（MHz） |
 
 - `samples` 只有整卡读数，按时间升序排列。服务模式复用共享采样，约每 3 秒一个快照。只读模式使用当前 MCP 连接自己的采样窗口，从首次调用 `gpu_status` 或 `gpu_monitor` 开始，连续约 75 秒未查询或断开连接后释放。保持同一连接再次调用即可读取后续采样。体验模式返回空数组。桌面前台另有秒级读数，比较时应对齐时间区间。
-- `sustained` 是当前达到条件的进程，对应 `gpu_status.gpu.outside`。`monitorCandidates` 是候选持续计算进程，`candidateReason` 分别用 `warming_up`、`no_counter`、`below_threshold` 表示观察窗口未满、计数器缺失、均值低于阈值。候选不构成告警。只读模式未核对共享队列。共享模式仅列出本人尚未达标的纯计算候选。
+- `sustained` 是当前达到条件的进程，对应 `gpu_status.gpu.outside`。`monitorCandidates` 是候选持续计算进程，`candidateReason` 分别用 `warming_up`、`no_counter`、`below_threshold` 表示观察窗口未满、计数器缺失、均值低于阈值。采样中的 `averagePercent` 仅按已测时段计算，`observedSeconds` 为采样进度。没有有效区间时均值为 `null`。候选不构成告警。只读模式未核对共享队列。共享模式下各账号均可查看候选。纯计算进程在观察期、缺少读数或低于阈值时列出。混合和图形进程在观察期内当前采样达到阈值时列出。认领权限仅以本人 `gpu_status.candidates` 为准。
 - 仅 `gpu_status.candidates` 用于认领。不要根据监测候选猜测权限。更新软件后，重新连接 MCP 客户端以获取新工具，正式环境请同步更新服务。
 
 ### Agent 执行流程

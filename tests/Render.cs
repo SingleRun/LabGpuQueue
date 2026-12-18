@@ -218,9 +218,24 @@ namespace LabQueue
             r.candidates=new List<Outside>{candidate,
                 new Outside{user=r.user,program="MATLAB.exe",gpuType="C+G",processAveragePercent=22,pid=19001,instance="mat",sessionId=3},
                 new Outside{user=r.user,program="browser.exe",gpuType="G",processAveragePercent=14,pid=19002,instance="gfx",sessionId=3}};
-            r.gpu.outside.AddRange(r.candidates);
+            r.gpu.observing=1;
+            r.monitorCandidates=new List<Outside>{new Outside{user=@"LAB\other",program="python.exe",pid=12401,
+                sessionId=4,instance="warm",candidateReason="warming_up",observedSeconds=36,averagePercent=99.25}};
+            var qualified=r.candidates;r.candidates=new List<Outside>();
             await Show(r);
             await Click("[data-nav=outside]");
+            Check(await Js(@"(()=>{
+                const row=document.querySelector('.outside [data-process=candidate]');
+                return row && row.innerText.includes('other') && row.cells[4].innerText==='99.25%' &&
+                    !row.innerText.includes('36 / 60 秒') && row.cells[4].title.includes('36 / 60 秒') &&
+                    row.innerText.includes('候选持续计算进程') && !row.querySelector('button') &&
+                    document.querySelector('.outside .count').innerText==='0' &&
+                    document.querySelector('.outside .panel-title').innerText.includes('候选 1');
+            })()")=="true","shared board shows another user's sole candidate with a percentage, hover-only progress and no claim button");
+            await Save("shared-candidate");
+            r.monitorCandidates.Clear();r.gpu.observing=0;r.candidates=qualified;
+            r.gpu.outside.AddRange(r.candidates);
+            await Show(r);
             await Save("outside");
             await Click(".outside .link");
             await Save("claim");

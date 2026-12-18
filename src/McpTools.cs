@@ -92,9 +92,9 @@ namespace LabQueue
             return MailSelection.From(ready,finish,events);
         }
         public static readonly Tool[] List={
-            new Tool("gpu_status","查看 GPU、队列和派发状态。update 包含维护计划和版本，restart 为 true 时重新连接 MCP。切换时按原编号续查，不重复提交。gpu.gpuUtilization 对应任务管理器。monitorCandidates 是观察对象，只有 candidates 可认领，processAveragePercent 为单进程最近 60 秒 GPU 均值。readonly 仅供监测。提交前先核对 mine。",true,"",
+            new Tool("gpu_status","查看 GPU、队列和派发状态。update 包含维护计划和版本，restart 为 true 时重新连接 MCP。切换时按原编号续查，不重复提交。gpu.gpuUtilization 对应任务管理器。monitorCandidates 是全机观察对象，只有本人 candidates 可认领，processAveragePercent 为单进程最近 60 秒 GPU 均值。readonly 仅供监测。提交前先核对 mine。",true,"",
                 new Map{{"recent",Number(0,20,"附带最近结束的任务条数，默认 0。")}}),
-            new Tool("gpu_monitor","读取整卡趋势、持续计算进程 sustained 和候选 monitorCandidates。三类进程均按单进程最近 60 秒 GPU 均值判断，队列外告警与认领共用门槛。候选不算告警。未安装服务时首次调用开始本机只读采样。缺失值为 null，体验模式无真实样本。",true,"",
+            new Tool("gpu_monitor","读取整卡趋势、持续计算进程 sustained 和候选 monitorCandidates。三类进程均按单进程最近 60 秒 GPU 均值判断，队列外告警与认领共用门槛。候选全机可见，averagePercent 是已采样时段均值，observedSeconds 为采样秒数。候选不算告警，也不能直接认领。未安装服务时首次调用开始本机只读采样。缺失值为 null，体验模式无真实样本。",true,"",
                 new Map{{"seconds",Number(1,60,"回看秒数，默认 60。仅返回已采集的时间点，不阻塞等待。")},
                     {"metrics",new Map{{"type","array"},{"minItems",1},{"maxItems",McpMonitor.Metrics.Length},{"uniqueItems",true},
                         {"items",Choice("整卡指标名。",McpMonitor.Metrics)},
