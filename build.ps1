@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param([switch]$Tests,[switch]$Package,[switch]$InitializePublisher,[switch]$DesktopCompatible,
-    [string]$ReleaseNotes='提交者可通过桌面、CLI 和 MCP 修改排队中或已暂停的实验命令，保留任务编号、队列位置、工作目录和原有设置。需完整更新调度服务和客户端。')
+    [string]$ReleaseNotes='支持暂停、续钟、冻结和解冻。失败、超时或中断时按管理员设置保留 GPU。超时命令可继续并取消时限，到期仍在运行将被终止，原任务和命令冻结保留。桌面、CLI 和 MCP 同步支持，需完整更新服务和客户端。')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

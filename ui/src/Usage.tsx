@@ -75,6 +75,6 @@ export const Usage=memo(function Usage({report:r,mode,gpuError,year,chooseYear,l
       <div><label><Activity size={15}/>GPU 活跃</label><strong>{known&&!demo?exact(current?.activeSeconds??0):'—'}</strong></div>
       <div><label><Clock3 size={15}/>队列占用</label><strong>{known&&!local?exact(current?.queueSeconds??0):'—'}</strong></div>
     </section>
-    <div className="footnote"><Info size={15}/>{r.warning||(!queue&&gpuError?'GPU 采样中断，暂时只显示已有记录。':local?'当前为只读监测，退出看板后本次采样会清空。安装共享服务后可以持续记录。':demo?'体验环境仅统计队列占用时间，数据不会计入正式队列。':'空心格表示开始采集前的日期。GPU 活跃和队列占用可能重叠，请分别查看。')}</div>
+    <div className="footnote"><Info size={15}/>{r.warning||(!queue&&gpuError?'GPU 采样中断，暂时只显示已有记录。':local?'当前为只读监测，退出看板后本次采样会清空。安装共享服务后可以持续记录。':demo?'体验环境仅统计队列占用时间，数据不会计入正式队列。':queue?'队列占用包含实验运行和暂停时保留名额的时间，不含排队、待启动和冻结时间。':'空心格表示开始采集前的日期。GPU 活跃和队列占用可能重叠，请分别查看。')}</div>
   </div>
 })

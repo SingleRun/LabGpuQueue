@@ -42,7 +42,7 @@ export function MailDelivery({job}:{job:Job}){
   const events=[options.success&&(job.kind==='manual'?'释放':'成功'),options.failure&&'失败或中断',options.timeout&&'超时',options.cancelled&&'取消'].filter(Boolean)
   return <div className="mail-summary"><Mail size={15}/><div>
     {options.ready&&<p>轮到我时　{names[job.readyDelivery||'']||(job.endedAt?'未触发':'已开启')}</p>}
-    {!!events.length&&<p>任务结束时（{events.join('、')}）　{names[job.finishDelivery||'']||(job.endedAt?'未触发':'已开启')}</p>}
+    {!!events.length&&<p>结果提醒（{events.join('、')}）　{names[job.finishDelivery||'']||(job.endedAt?'未触发':'已开启')}</p>}
   </div></div>
 }
 

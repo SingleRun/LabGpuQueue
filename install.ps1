@@ -341,7 +341,7 @@ foreach($file in $launchers){
 [IO.File]::WriteAllText($pointer,(@{service=$version;desktop=$version} | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
 $cfg=Join-Path $data 'config.json'
 if (-not (Test-Path -LiteralPath $cfg)) {
-    [IO.File]::WriteAllText($cfg,(@{windowSeconds=60;thresholdPercent=10;gpuUuid='';maxMinutes=0;manualGraceMinutes=10} | ConvertTo-Json),
+    [IO.File]::WriteAllText($cfg,(@{windowSeconds=60;thresholdPercent=10;gpuUuid='';maxMinutes=0;manualGraceMinutes=10;pauseMinutes=20;renewWindowMinutes=5} | ConvertTo-Json),
         [Text.UTF8Encoding]::new($false))
 }
 $null=New-Service -Name $svc -BinaryPathName $serviceCommand -DisplayName $product -StartupType Automatic -Description '按 Windows 账号调度单张 NVIDIA 显卡，实验使用提交者身份运行。'

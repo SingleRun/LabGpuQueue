@@ -115,7 +115,10 @@ namespace LabQueue
             using(var queue=new Scheduler(temp,cfg))
             {
                 Check(queue.state.paused && queue.Waiting().Count==2 && queue.Waiting()[0].id==waiter,"restart preserves pause and waiting order");
-                Check(queue.Handle(a,new Request {op="get",id=first}).task.status=="interrupted","restart does not replay running experiment");
+                var interrupted=Op(queue,a,"get",first).task;
+                Check(interrupted.status=="paused" && interrupted.pauseCause=="interrupted" && !interrupted.commandRunning &&
+                    interrupted.remainingSeconds>1195 && interrupted.canEditCommand && Op(queue,a,"read-command",first).payload!=null,
+                    "restart reserves the interrupted task and retains its command without replay");
                 Check(Op(queue,b,"read-command",waiter).revision==1 && Op(queue,b,"read-command",waiter).payload=="revised",
                     "the command version and replacement survive a scheduler restart");
                 Check(queue.Handle(b,new Request {op="cancel",id=waiter}).ok,"owner can cancel");
@@ -408,9 +411,148 @@ namespace LabQueue
                 ready.readyUntil=DateTime.UtcNow.AddSeconds(-1).ToString("o");
                 Check(Op(q,c,"start",ready.id).code=="invalid_state","expired reservations cannot be confirmed");
                 Op(q,b,"hold",second);q.Tick();
-                Check(ready.status=="timed_out" && q.Running==null,"unconfirmed reservation expires without dispatching a held job");
+                Check(ready.status=="paused" && ready.pauseCause=="timed_out" && ready.readyUntil==null && q.Running==ready,
+                    "unconfirmed reservation starts the recovery countdown without dispatching a held job");
             }
         }
+        static void PauseTests(string root)
+        {
+            var owner=User("pause-owner");var other=User("next-owner");var admin=User("manager");admin.Admin=true;
+            string dir=Path.Combine(root,"pause"),file=Path.Combine(dir,"config.json");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(file,"{\"thresholdPercent\":17,\"extra\":true}",Common.Utf8);
+            var config=Common.Parse<Options>(File.ReadAllText(file));
+            string first,second,deadline;
+            using(var q=new Scheduler(dir,config))
+            {
+                q.Observe(Gpu.Simulation());
+                var j=q.Handle(owner,Add("pause me")).task;
+                first=j.id;second=q.Handle(other,Manual("next")).task.id;
+                var policy=new Request{op="set-pause-policy",pauseMinutes=30,renewWindowMinutes=8,
+                    previousPauseMinutes=20,previousRenewWindowMinutes=5};
+                Check(Op(q,owner,"status").pauseMinutes==20 && config.renewWindowMinutes==5 &&
+                    q.Handle(owner,policy).code=="denied","old config receives defaults and non-admin policy writes fail");
+                foreach(int[] pair in new[]{new[]{0,1},new[]{1441,5},new[]{3,4},new[]{10,0}})
+                    Check(q.Handle(admin,new Request{op="set-pause-policy",pauseMinutes=pair[0],renewWindowMinutes=pair[1]}).code=="invalid",
+                        "invalid timer pair rejected "+String.Join("/",pair));
+                var armed=Op(q,owner,"pause-task",first).task;
+                Check(armed.status=="queued" && armed.pauseOnTurn && armed.position==1 && !armed.hasGpuControl &&
+                    armed.pauseUntil==null && Op(q,other,"get",first).task.pauseOnTurn,
+                    "armed pause keeps queue order, is visible and starts no clock");
+                Check(Op(q,admin,"resume-task",first).code=="denied" && Op(q,other,"freeze",first).code=="denied",
+                    "even the administrator cannot operate another owner's reservation");
+                using(var locked=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read))
+                    Check(q.Handle(admin,policy).code=="storage_error" && config.pauseMinutes==20 && config.renewWindowMinutes==5 &&
+                        !Directory.EnumerateFiles(dir,"config.json.*.tmp").Any(),"failed config replace preserves live settings and leaves no partial file");
+                Check(q.Handle(admin,policy).ok && q.Handle(admin,policy).code=="conflict" &&
+                    File.ReadAllText(file).Contains("\"extra\":true") && Common.Parse<Options>(File.ReadAllText(file)).thresholdPercent==17,
+                    "persist policy as a pair, preserve unrelated config, reject stale administrator");
+                q.Tick();
+                var slot=Op(q,owner,"get",first).task;
+                Check(slot.status=="paused" && slot.remainingSeconds>1795 && slot.remainingSeconds<=1800 &&
+                    slot.renewWindowMinutes==8 && !slot.canExtend && slot.attempt==0 && slot.pid==null && slot.InSlot &&
+                    Op(q,other,"get",second).task.position==1,"armed job gets a slot using the policy at dispatch without running");
+                bool failedSave;
+                using(var locked=new FileStream(Path.Combine(dir,"queue.json"),FileMode.Open,FileAccess.Read,FileShare.Read))
+                    failedSave=Op(q,owner,"resume-task",first).code=="storage_error";
+                Check(failedSave && q.Running.status=="paused" && q.Running.pauseUntil==slot.pauseUntil &&
+                    q.Running.attempt==0 && q.Running.payload=="private-data","an unavailable queue file does not lose the reservation or launch the command");
+                q.Tick();
+                var body=MailCenter.Content(q.Running,new MailTicket{deadline=slot.pauseUntil},true);
+                Check(body.Contains("GPU 名额保留至") && body.Contains("最后 8 分钟") && body.Contains("未自动执行"),
+                    "turn reminder describes a reservation without implying the command started");
+                Check(Op(q,owner,"extend",first).code=="too_early" && Op(q,owner,"pause-task",first).code=="invalid_state",
+                    "no early renewal or timer reset");
+                Check(Op(q,admin,"extend",first).code=="denied" &&
+                    !Op(q,other,"get",first).task.canEditCommand && Op(q,owner,"get",first).task.canEditCommand,
+                    "a retained command remains private to the owner");
+                Check(q.Handle(admin,new Request{op="set-pause-policy",pauseMinutes=2,renewWindowMinutes=1,
+                    previousPauseMinutes=30,previousRenewWindowMinutes=8}).ok && Op(q,owner,"get",first).task.pauseMinutes==30,
+                    "policy changes never shorten an existing turn");
+                q.Running.pauseUntil=DateTime.UtcNow.AddMinutes(7).ToString("o");
+                var before=Common.Date(q.Running.pauseUntil);
+                var races=new Reply[12];
+                Parallel.For(0,races.Length,k=>races[k]=Op(q,owner,"extend",first));
+                Check(races.Count(r=>r.ok)==1 && Common.Date(q.Running.pauseUntil)==before.AddMinutes(30) &&
+                    q.Running.extensionCount==1,"simultaneous extensions add a single whole interval from the old deadline");
+                q.Running.pauseUntil=DateTime.UtcNow.AddSeconds(45).ToString("o");
+                Check(Op(q,owner,"extend",first).task.extensionCount==2 && Op(q,owner,"extend",first).code=="too_early",
+                    "manual renewals may repeat only when the window opens again");
+                deadline=q.Running.pauseUntil;
+                Check(q.Handle(owner,new Request{op="edit-command",id=first,payload="changed while paused",revision=0}).ok &&
+                    Op(q,owner,"read-command",first).payload=="changed while paused","owner edits a retained command without running it");
+            }
+            config=Common.Parse<Options>(File.ReadAllText(file));
+            using(var q=new Scheduler(dir,config))
+            {
+                q.Observe(Gpu.Simulation());
+                Check(config.pauseMinutes==2 && config.renewWindowMinutes==1 && q.Running.id==first &&
+                    q.Running.pauseUntil==deadline && q.Running.pauseMinutes==30 && q.Running.extensionCount==2,
+                    "restart recovers the global policy and the original per-turn policy independently");
+                var debug=new Outside{pid=991,instance="debug",ownerSid=owner.Sid,program="debug.exe"};
+                var outsider=new Outside{pid=992,instance="external",ownerSid=other.Sid,program="other.exe"};
+                for(int i=0;i<=60;i+=3){
+                    var sample=WithProcess(debug);sample.outside.Add(outsider);
+                    q.ObserveAt(sample,Load(991,80,992,65),i*TimeSpan.TicksPerSecond);
+                    if(i==3)Check(Op(q,other,"status").monitorCandidates.Single()==outsider,
+                        "debugger is not marked as an outside candidate while the owner holds the slot");
+                }
+                var info=Op(q,owner,"status");
+                Check(info.gpu.outside.Single()==outsider && info.candidates.Count==0 &&
+                    Op(q,other,"status").candidates.Single()==outsider &&
+                    q.Handle(owner,new Request{op="adopt",pid=debug.pid,instance=debug.instance}).code=="invalid_state",
+                    "debugging is authorized during a pause, other users remain visible and duplicate claims are refused");
+                var spare=q.Handle(owner,Manual("already waiting")).task;
+                q.Running.pauseUntil=DateTime.UtcNow.AddSeconds(-1).ToString("o");
+                Check(Op(q,owner,"extend",first).code=="invalid_state","deadline wins over a late extension before the next tick");
+                q.Tick();
+                Check(Op(q,other,"status").gpu.outside.Contains(debug),"outside computing is visible again immediately after expiry");
+                var frozen=Op(q,owner,"get",first).task;
+                Check(q.Running.id==second && frozen.status=="held" && frozen.pauseExpired && frozen.position==null &&
+                    frozen.endedAt==null && frozen.exitCode==null && Op(q,owner,"read-command",first).payload=="changed while paused",
+                    "expiry dispatches the next SID and freezes the original ID and command without a finish event");
+                Check(Op(q,owner,"unfreeze",first).code=="already_queued" && q.Handle(owner,Add("third")).code=="already_queued",
+                    "auto-freeze with a second waiter never creates two runnable jobs for one account");
+                Op(q,owner,"cancel",spare.id);
+                var last=q.Handle(admin,Manual("ahead")).task;
+                Check(Op(q,admin,"unfreeze",first).code=="denied" && Op(q,owner,"unfreeze",first).task.position==2 &&
+                    q.Waiting()[0].id==last.id && !q.Waiting()[1].pauseOnTurn,"only owner may thaw at the current tail");
+                Op(q,owner,"freeze",first);
+                bool failedPause;
+                using(var locked=new FileStream(Path.Combine(dir,"queue.json"),FileMode.Open,FileAccess.Read,FileShare.Read))
+                    failedPause=Op(q,other,"pause-task",second).code=="storage_error";
+                Check(failedPause && q.Running.status=="ready" && q.Running.readyUntil!=null && q.Running.pauseUntil==null,
+                    "failed pause keeps the original slot active");
+                q.Tick();
+                var reserved=Op(q,other,"pause-task",second).task;
+                Check(reserved.remainingSeconds<=120 && reserved.remainingSeconds>117 && reserved.readyUntil==null,
+                    "manual ready grace is replaced by the configured pause timer");
+                q.Running.pauseUntil=DateTime.UtcNow.AddSeconds(33).ToString("o");
+                Check(Op(q,other,"resume-task",second).task.status=="running","manual resume confirms start");
+                q.Running.startedAt=DateTime.UtcNow.AddSeconds(-24).ToString("o");
+                var paused=Op(q,other,"pause-task",second).task;
+                Check(paused.remainingSeconds<=33 && paused.previousRunMs>=24000 &&
+                    paused.canExtend && !Op(q,admin,"get",second).task.canExtend,
+                    "repeated pause does not replenish remaining time, runtime accumulates, renewal is owner-only");
+                Op(q,other,"resume-task",second);
+                q.Running.minutes=1;q.Running.segmentAt=DateTime.UtcNow.AddSeconds(-37).ToString("o");
+                q.Tick();
+                var timeout=Op(q,other,"get",second).task;
+                Check(timeout.status=="paused" && timeout.pauseCause=="timed_out" && timeout.previousRunMs>=61000 &&
+                    timeout.remainingSeconds>117 && timeout.pauseMinutes==2 && timeout.renewWindowMinutes==1 && !timeout.commandRunning,
+                    "run limit applies across segments and starts a full administrator-configured recovery countdown");
+                Op(q,other,"resume-task",second);q.Tick();
+                Check(q.Running.status=="running" && q.Running.pauseCause==null && q.Running.runTicks>TimeSpan.TicksPerMinute,
+                    "manual recovery restores a usable runtime budget and preserves accumulated time");
+                Op(q,other,"finish",second);q.Tick();
+                Op(q,admin,"pause-task",last.id);
+                q.Running.pauseUntil=DateTime.UtcNow.AddSeconds(-2).ToString("o");
+            }
+            using(var q=new Scheduler(dir,config))
+                Check(q.Running==null && q.state.jobs.Count(x=>x.status=="held")==2,
+                    "overdue reservations freeze on restart even when the GPU is idle");
+        }
+
         static Card WithProcess(Outside p)
         {
             var card=Gpu.Simulation();card.outside.Add(p);return card;
@@ -569,6 +711,11 @@ namespace LabQueue
                 using(var q=new Scheduler(dir,cfg))
                 {
                     Check(!child.HasExited && q.Running.id==id,"service restart reattaches to the same external process without killing it");
+                    q.Observe(Gpu.Simulation());
+                    Check(Op(q,me,"pause-task",id).task.status=="paused" && !child.HasExited && q.Running.claim==null,
+                        "pausing an adopted process suppresses idle release without killing the application");
+                    Check(Op(q,me,"resume-task",id).task.pid==p.pid && q.Running.claim!=null && !child.HasExited,
+                        "resume revalidates the external instance and starts a fresh idle sample");
                     Check(Op(q,other,"cancel",id).ok && !child.HasExited,"cancelling a claim never terminates the external process");
                     var card=Warm(q,p);
                     Op(q,other,"pause");
@@ -656,6 +803,12 @@ namespace LabQueue
             Check(ledger.Snapshot(b.Sid,end).days.Single().activeSeconds==3,"other users are measured independently below the alert threshold");
             ledger.Observe(card,null,end.AddSeconds(51));
             Check(ledger.Snapshot(a.Sid,end).days.Sum(x=>x.activeSeconds)==8,"counter loss cannot extend active time");
+            var reserved=new UsageLedger(null,start);
+            var hold=new Record{sid=a.Sid,status="paused",pauseStartedAt=start.AddSeconds(1).ToString("o"),pauseUntil=end.ToString("o")};
+            reserved.Account(hold,start.AddSeconds(3));reserved.Account(hold,end.AddSeconds(20));
+            var charged=reserved.Snapshot(a.Sid,end).days;
+            Check(charged.Sum(x=>x.queueSeconds)==4 && charged.Sum(x=>x.activeSeconds)==0,
+                "paused time counts as reserved queue time only, capped at the deadline");
             var isolated=new UsageLedger(null,start);isolated.Observe(card,null,start,a.Sid);isolated.Observe(card,usage,end,a.Sid);
             Check(isolated.Snapshot(b.Sid,end).days.Count==0 && isolated.Snapshot(a.Sid,end).days.Count==2,"read-only monitor collects only the current SID");
             ledger.Flush(end,true);
@@ -752,7 +905,7 @@ namespace LabQueue
             Directory.CreateDirectory(temp);
             try
             {
-                SharedPipeAccess();Fairness(temp); Metrics(temp); Arguments(); Adjust(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
+                SharedPipeAccess();Fairness(temp); Metrics(temp); Arguments(); Adjust(temp); PauseTests(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
                 UpdateTests(temp);
                 Console.WriteLine("{0} checks passed.",checks);return 0;
             }

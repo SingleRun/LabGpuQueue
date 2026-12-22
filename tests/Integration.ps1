@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([switch]$ShowTerminal,[string]$Screenshots,[string]$McpSdkDirectory,[switch]$ChipBenchmark,[switch]$LiveMeter)
+param([switch]$ShowTerminal,[string]$Screenshots,[string]$McpSdkDirectory,[switch]$ChipBenchmark,[switch]$LiveMeter,[switch]$RealPauseClock)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $q=(Resolve-Path '.\dist\gpuq.exe').Path
@@ -118,7 +118,7 @@ try {
     Assert-QueueTest ($done.task.notify.failure -and $done.task.notify.timeout -and !$done.task.notify.success -and !$done.task.finishDelivery -and !$done.task.readyDelivery) 'success does not trigger email when only failure and timeout are selected, including after restart'
     $fail=& $q --demo run --no-terminal --json --name '退出码' --finish-events 'failed' --timeout 12 '--' $python $fixture fail | ConvertFrom-Json
     Assert-QueueTest ($fail.task.showTerminal -eq $false -and $null -eq $fail.task.terminalPid) 'failed run creates no output window'
-    Assert-QueueTest ($LASTEXITCODE -eq 7 -and $fail.task.status -eq 'failed' -and $fail.task.exitCode -eq 7) 'failed experiment exit code'
+    Assert-QueueTest ($LASTEXITCODE -eq 7 -and $fail.task.status -eq 'paused' -and $fail.task.pauseCause -eq 'failed' -and $fail.task.remainingSeconds -gt 1180 -and $fail.task.exitCode -eq 7) 'failed experiment exit code'
     Assert-QueueTest ((Invoke-TestQueue logs $fail.task.id).log.Contains('BACKGROUND_FAILURE_错误')) 'windowless failure preserves stderr in personal history'
     for ($i=0;$i -lt 20;$i++) {
         $receipt=(Invoke-TestQueue get $fail.task.id).task
@@ -126,6 +126,45 @@ try {
         Start-Sleep -Milliseconds 150
     }
     Assert-QueueTest ($receipt.finishDelivery -eq 'simulated' -and !$receipt.readyDelivery) 'a real failed CLI experiment triggers only the selected failure reminder'
+    $null=Invoke-TestQueue cancel $fail.task.id
+    $null=Invoke-TestQueue pause
+    $first=Invoke-TestQueue submit --no-terminal --name '保留后调试再执行' --env 'GPUQ_HELLO=保留' '--' $python $fixture tree
+    $sid=$first.task.id
+    $armed=Invoke-TestQueue pause-task $sid
+    Assert-QueueTest ($armed.task.pauseOnTurn -and !$armed.task.pauseUntil -and !$armed.task.hasGpuControl) 'pause before dispatch keeps queue position without starting the clock'
+    $null=Invoke-TestQueue resume
+    $reserved=(Invoke-TestQueue wait $sid --turn --timeout 6).task
+    Assert-QueueTest ($reserved.status -eq 'paused' -and $reserved.remainingSeconds -gt 1100 -and !$reserved.pid -and $reserved.attempt -eq 0) 'paused command receives the slot but no process is created'
+    $service.Kill(); $service.WaitForExit()
+    $service=Start-TestQueue
+    $restored=(Invoke-TestQueue get $sid).task
+    Assert-QueueTest ($restored.status -eq 'paused' -and $restored.pauseUntil -eq $reserved.pauseUntil) 'restarting the scheduler preserves the deadline and never launches a paused command'
+    $null=Invoke-TestQueue resume-task $sid
+    $debugChild=0
+    for ($i=0;$i -lt 30;$i++) {
+        Start-Sleep -Milliseconds 150
+        $r=& $q --demo logs $sid --json | ConvertFrom-Json
+        if ($r.ok -and $r.log -match 'child=(\d+)') {$debugChild=[int]$Matches[1];break}
+    }
+    $declined=& $q --demo --json pause-task $sid | ConvertFrom-Json
+    Assert-QueueTest ($debugChild -gt 0 -and $declined.code -eq 'confirm_stop' -and (Get-Process -Id $debugChild -ErrorAction SilentlyContinue)) 'pausing a live command requires explicit stop confirmation'
+    $lock=[IO.File]::Open((Join-Path $testRoot 'preview\queue.json'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        $rejected=& $q --demo --json pause-task $sid --confirm-stop | ConvertFrom-Json
+        Assert-QueueTest ($rejected.code -eq 'storage_error' -and (Invoke-TestQueue get $sid).task.status -eq 'running' -and
+            (Get-Process -Id $debugChild -ErrorAction SilentlyContinue)) 'failed disk commit leaves the actual worker tree running'
+    } finally {$lock.Dispose()}
+    for($i=0;$i -lt 30;$i++){
+        if(!(Invoke-TestQueue status).block){break}
+        Start-Sleep -Milliseconds 150
+    }
+    $p=Invoke-TestQueue pause-task $sid --confirm-stop
+    Assert-QueueTest ($p.task.status -eq 'paused' -and !$p.task.pid -and !(Get-Process -Id $debugChild -ErrorAction SilentlyContinue)) 'confirmed pause stops the managed process tree and keeps the slot'
+    $null=Invoke-TestQueue edit $sid --revision 0 '--' $python $fixture echo 'second-attempt'
+    $null=Invoke-TestQueue resume-task $sid
+    $again=(Invoke-TestQueue wait $sid --timeout 12).task
+    $merged=(Invoke-TestQueue logs $sid).log
+    Assert-QueueTest ($again.status -eq 'succeeded' -and $again.attempt -eq 2 -and $merged.Contains('child=') -and $merged.Contains('second-attempt / 保留 / -1') -and $merged.Contains('第 2 次执行')) 'resuming runs the edited command with its original environment and retains both log segments'
     $tree=Invoke-TestQueue submit --name '子进程回收' '--' $python $fixture tree
     $id=$tree.task.id
     $child=0
@@ -154,8 +193,10 @@ try {
     $service.WaitForExit()
     $service=Start-TestQueue
     Assert-QueueTest ($null -eq (Get-Process -Id $child -ErrorAction SilentlyContinue)) 'scheduler loss reaps experiment tree'
-    Assert-QueueTest ((Invoke-TestQueue get $id).task.status -eq 'interrupted') 'interrupted experiment not run twice'
+    $interrupted=(Invoke-TestQueue get $id).task
+    Assert-QueueTest ($interrupted.status -eq 'paused' -and $interrupted.pauseCause -eq 'interrupted' -and !$interrupted.commandRunning -and $interrupted.attempt -eq 1 -and $interrupted.canEditCommand) 'interrupted experiment is reserved, not run twice'
     Assert-QueueTest ((Invoke-TestQueue get $id).task.finishDelivery -in 'pending','simulated') 'service interruption follows the failure reminder selection'
+    $null=Invoke-TestQueue cancel $id
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $probe=Join-Path $testRoot 'ConsoleProbe.exe'
     $sample=Join-Path $testRoot 'console.txt'
@@ -190,6 +231,31 @@ try {
     Assert-QueueTest (!$worker.HasExited -and (Invoke-TestQueue get $id).task.status -eq 'running') 'closing only the output terminal leaves the experiment running'
     $done=Invoke-TestQueue wait $id --timeout 12
     Assert-QueueTest ($done.task.status -eq 'succeeded' -and (Invoke-TestQueue logs $id).log.Contains('FINISHED_AFTER_CLOSE')) 'output logging and completion continue after terminal closes'
+    if($RealPauseClock) {
+        & $python (Join-Path $PSScriptRoot 'Timeout.py') $q
+        if($LASTEXITCODE) {throw 'Real command timeout scenarios failed'}
+        # This fixture is restricted to the ephemeral demo queue used above.
+        $service.Kill(); $service.WaitForExit()
+        $cfg=Join-Path $testRoot 'preview\config.json'
+        [IO.File]::WriteAllText($cfg,'{"pauseMinutes":1,"renewWindowMinutes":1}',[Text.UTF8Encoding]::new($false))
+        $service=Start-TestQueue
+        $null=Invoke-TestQueue pause
+        $job=(Invoke-TestQueue submit --name '实际计时测试' --no-terminal '--' 'whoami.exe' '/user').task
+        $null=Invoke-TestQueue pause-task $job.id
+        $null=Invoke-TestQueue resume
+        $turn=(Invoke-TestQueue wait $job.id --turn --timeout 6).task
+        Assert-QueueTest ($turn.status -eq 'paused' -and $turn.pauseMinutes -eq 1 -and !$turn.pid) 'real one-minute hold starts without launching the command'
+        $next=(Invoke-TestQueue submit --manual --name '冻结后应自动派发').task
+        $dispatched=(Invoke-TestQueue wait $next.id --turn --timeout 70).task
+        $delay=([datetimeoffset]$dispatched.startedAt-[datetimeoffset]$turn.pauseUntil).TotalMilliseconds
+        $saved=Invoke-TestQueue command $job.id
+        Assert-QueueTest ($dispatched.status -eq 'ready' -and $delay -ge 0 -and $delay -lt 5000) "next task dispatched after real expiry (delay $([int]$delay) ms)"
+        Assert-QueueTest ($saved.task.status -eq 'held' -and $saved.task.pauseExpired -and $saved.command[-1] -eq '/user' -and $saved.task.attempt -eq 0) 'real expiry freezes the original command without a single execution'
+        $null=Invoke-TestQueue pause
+        $null=Invoke-TestQueue cancel $next.id
+        $null=Invoke-TestQueue unfreeze $job.id
+        $null=Invoke-TestQueue cancel $job.id
+    }
 }
 finally {
     [Console]::OutputEncoding=$old

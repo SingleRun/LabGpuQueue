@@ -116,15 +116,15 @@ namespace LabQueue
             if(now<=lastQueue) return;
             var previous=lastQueue;
             lastQueue=now;
-            if(running==null || running.status!="running" || running.startedAt==null) return;
-            DateTime start=Common.Date(running.startedAt);
-            if(start<previous) start=previous;
-            if(running.minutes>0)
-            {
-                DateTime limit=Common.Date(running.startedAt).AddMinutes(running.minutes);
-                if(now>limit) now=limit;
-            }
-            Credit(running.sid,start,now,false);
+            if(running==null)return;
+            bool paused=running.status=="paused";
+            if(!paused && (running.status!="running" || running.RunSince==null))return;
+            DateTime start=Common.Date(paused?running.pauseStartedAt:running.RunSince);
+            DateTime limit=paused?Common.Date(running.pauseUntil):running.minutes==0?DateTime.MaxValue:
+                start.AddMinutes(running.minutes).AddTicks(running.limitStartTicks-running.runTicks);
+            if(start<previous)start=previous;
+            if(now>limit)now=limit;
+            if(now>start)Credit(running.sid,start,now,false);
         }
         public UsageReport Snapshot(string sid,DateTime now,int year=0,bool calendarView=false)
         {

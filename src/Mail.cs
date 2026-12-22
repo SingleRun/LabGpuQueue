@@ -43,6 +43,10 @@ namespace LabQueue
     {
         public string state="pending",next,deadline;
         public int attempts;
+        public string eventType,occurredAt;
+        public int? exitCode;
+        public bool commandRunning;
+        public int renewWindowMinutes;
     }
     internal sealed class Binding
     {
@@ -242,12 +246,23 @@ namespace LabQueue
         {
             string head="实验名称　"+job.name+"\r\n任务编号　"+job.id+"\r\n";
             if(turn){
+                if(job.status=="paused")return head+"已轮到你，GPU 名额保留至 "+Beijing(job.pauseUntil)+
+                    "。任务已暂停，未自动执行。最后 "+job.renewWindowMinutes+" 分钟可手动续钟，到期后将自动冻结。";
                 if(ticket.deadline!=null)return head+"已轮到你使用 GPU。请在 "+Beijing(ticket.deadline)+" 前启动实验并在看板认领进程或确认开始。";
                 return head+(job.Manual?"已轮到你，自行启动的实验已登记使用 GPU。":"已轮到你，调度器已启动自动执行。")+"\r\n开始时间　"+Beijing(job.startedAt);
             }
+            if(ticket.eventType!=null)
+            {
+                return head+"任务"+Labels.State(ticket.eventType)+"，已自动暂停。\r\n发生时间　"+Beijing(ticket.occurredAt)+
+                    (ticket.exitCode.HasValue?"\r\n退出码　"+ticket.exitCode:"")+
+                    "\r\n当时的 GPU 名额保留至 "+Beijing(ticket.deadline)+"，最后 "+ticket.renewWindowMinutes+" 分钟可续钟。"+
+                    (ticket.commandRunning?"\r\n超时时原命令仍在运行。继续任务将取消运行时限。倒计时到期仍在运行时将强制停止命令及子进程。":
+                    job.Manual?"\r\n自行启动的程序由你管理，调度器不会关闭它。":"\r\n命令和日志已保留，可在看板核对后重试。")+
+                    "\r\n当前状态和截止时间请以看板为准。";
+            }
             string state=job.status=="released"?"名额已释放":Labels.State(job.status);
             return head+"任务状态　"+state+"\r\n结束时间　"+Beijing(job.endedAt)+
-                (job.startedAt==null?"":"\r\n占用时长　"+Labels.Span(job.startedAt,job.endedAt))+
+                (job.startedAt==null?"":"\r\n运行时长　"+(job.runTicks>0?Labels.Duration(TimeSpan.FromTicks(job.runTicks)):Labels.Span(job.startedAt,job.endedAt)))+
                 (job.exitCode.HasValue?"\r\n退出码　"+job.exitCode:"")+
                 (job.Manual?"\r\n自行启动的程序由你管理，请在原应用中核对运行结果。":"");
         }
@@ -261,20 +276,23 @@ namespace LabQueue
             var now=DateTime.UtcNow;
             foreach(var job in jobs){
                 if(job.notify==null)continue;
-                for(int i=0;i<2;i++){
+                int count=job.pauseMail==null?0:job.pauseMail.Count;
+                for(int i=0;i<count+2;i++){
                     bool turn=i==0;
-                    var item=turn?job.turnMail:job.endMail;
+                    var item=turn?job.turnMail:i<=count?job.pauseMail[i-1]:job.endMail;
                     if(item==null || item.state!="pending")continue;
+                    // Read the current deadline at delivery time, including any extensions.
+                    if(turn && job.status=="paused")item.deadline=job.pauseUntil;
                     // A fast manual start keeps the turn reminder without an obsolete deadline.
                     if(turn && item.deadline!=null && job.status=="running")item.deadline=null;
                     Binding recipient;
                     if(!Enabled || !book.recipients.TryGetValue(job.sid,out recipient) || job.mailKey!=recipient.key ||
-                        (turn && item.deadline!=null && (job.status!="ready" || now>=Common.Date(item.deadline))) ||
+                        (turn && item.deadline!=null && ((job.status!="ready" && job.status!="paused") || now>=Common.Date(item.deadline))) ||
                         (turn && item.attempts>0 && job.endedAt!=null)){
                         item.state="skipped";changed=true;continue;
                     }
                     if(item.next!=null && Common.Date(item.next)>now)continue;
-                    string subject=turn?"已轮到你":job.status=="released"?"名额已释放":"任务"+Labels.State(job.status);
+                    string subject=turn?"已轮到你":item.eventType!=null?"任务"+Labels.State(item.eventType)+" · 自动暂停":job.status=="released"?"名额已释放":"任务"+Labels.State(job.status);
                     var mail=Create(recipient.address,subject,Content(job,item,turn));
                     mail.Ticket=item;busy=true;
                     return mail;

@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import {appendReading,emptySeries,mergeReadings,connected} from '../src/telemetry.ts'
 import assert from 'node:assert/strict'
-import {chipStep,level,calendar,shift,elapsed,exact,processes,bindable,memPct,driverUtilization} from '../src/model.ts'
+import {chipStep,level,calendar,shift,elapsed,exact,processes,bindable,memPct,driverUtilization,pauseClock,pauseHint,resumeHint,pauseTitle,editableCommand,duration} from '../src/model.ts'
 test('heatmap bin thresholds',()=>assert.deepEqual([0,1,3599,3600,14400,28800].map(level),[0,1,1,2,3,4]))
 test('rolling 365 days, year boundary and Monday alignment',()=>{
   const c=calendar('2026-01-02',0)
@@ -21,6 +21,35 @@ test('long durations and zero time',()=>{
   assert.equal(exact(5721),'1 小时 35 分钟 21 秒')
   assert.equal(elapsed('2026-04-10T00:00:00Z','2026-04-11T03:01:02Z',0),'27:01:02')
   assert.equal(elapsed(null,null,0),'—')
+})
+test('reservation clock opens at the configured boundary and never renews after zero',()=>{
+  const end=Date.parse('2026-12-22T08:00:00Z')
+  const job={pauseUntil:new Date(end).toISOString(),pauseMinutes:20,renewWindowMinutes:5}
+  assert.equal(pauseClock(job,end-300001).ready,false)
+  assert.deepEqual(pauseClock(job,end-300000),{seconds:300,clock:'05:00',ready:true,tone:'renewable'})
+  assert.equal(pauseClock(job,end-1).clock,'00:01')
+  assert.equal(pauseClock(job,end).ready,false)
+  assert.equal(pauseClock(job,end+3000).clock,'00:00')
+  assert.equal(pauseClock(job,end-86400000).clock,'24:00:00')
+  assert.equal(duration(7200123),'02:00:00')
+})
+test('owner actions respect deferred starts, reserved slots and frozen commands',()=>{
+  const task={status:'queued',mine:true,kind:'command',pauseMinutes:32,renewWindowMinutes:7}
+  assert.match(pauseHint(task),/轮到你时才开始倒计时.*32 分钟.*7 分钟.*冻结/)
+  assert.match(pauseHint({...task,status:'running'}),/停止本次执行及子进程.*重新执行/)
+  for(const status of ['queued','held','paused']){
+    assert.ok(editableCommand({...task,status}))
+    assert.ok(!editableCommand({...task,status,mine:false}))
+    assert.ok(!editableCommand({...task,status,kind:'manual'}))
+  }
+  assert.ok(!editableCommand({...task,status:'running'}))
+  const late={...task,status:'paused',pauseCause:'timed_out',commandRunning:true}
+  assert.ok(!editableCommand(late))
+  assert.match(resumeHint(late),/0（无上限）.*原命令/)
+  assert.match(pauseTitle(late),/仍在运行/)
+  assert.match(pauseTitle({...late,pauseCause:'failed',commandRunning:false,exitCode:7}),/退出码 7/)
+  assert.ok(!bindable({...task,kind:'manual',pauseOnTurn:true}))
+  assert.ok(!bindable({...task,kind:'manual',status:'paused'}))
 })
 test('a claim candidate and alert for one process render once',()=>{
   const p={pid:5,instance:'x'}

@@ -30,6 +30,8 @@ namespace LabQueue
             if(!Common.ValidId(id)) return 125;
             Console.OutputEncoding=new UTF8Encoding(false);
             string path=Common.LogPath(id);
+            int viewerPid;
+            using(var current=Process.GetCurrentProcess())viewerPid=current.Id;
             StreamReader reader=null;
             try
             {
@@ -65,7 +67,7 @@ namespace LabQueue
                             Console.WriteLine("[GPUQ] 日志  "+path+"\n");
                             first=false;
                         }
-                        if(!task.Active)
+                        if(!task.commandRunning || (task.terminalPid.HasValue && task.terminalPid!=viewerPid))
                         {
                             Drain(ref reader,path,buffer,true);
                             Console.WriteLine("\n[GPUQ] "+Labels.State(task.status)+

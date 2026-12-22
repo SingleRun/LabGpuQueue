@@ -55,14 +55,14 @@ namespace LabQueue
             Core.WebMessageReceived-=handler;
             const string launcher=@"C:\Program Files\LabGpuQueue\gpuq.exe";
             Core.PostWebMessageAsJson(json.Serialize(new {type="init",usageFirst=false,cwd=@"D:\Experiments\vision",machine="GPU-LAB-01",user="chen",demo=false,mcpPath=launcher}));
-            var r=new Reply{mode="service",user="LAB\\chen",admin=true,tasks=new List<TaskInfo>(),
+            var r=new Reply{mode="service",pauseMinutes=20,renewWindowMinutes=5,defaultPauseMinutes=20,defaultRenewWindowMinutes=5,user="LAB\\chen",admin=true,tasks=new List<TaskInfo>(),
               gpu=new Card{name="NVIDIA GeForce RTX 4090",uuid="GPU-test",totalMiB=24564,usedMiB=10860,utilization=78,
                 nvidiaUtilization=34,utilizationSource="windows",utilizationSeconds=3,averagePercent=84.6,
                 temperature=63,powerWatts=286,windowSeconds=60,thresholdPercent=10}};
             var now=DateTime.UtcNow;
             string[] names={"图像检索 · 基线模型复现","目标检测 · 输入分辨率消融","多模态对齐 · 第二轮训练","语义分割 · 验证集推理"};
             for(int i=0;i<4;i++)
-                r.tasks.Add(new TaskInfo {kind=i==2?"manual":"command",id="e2344577a12f332"+i,name=names[i],user="LAB\\"+new[]{"chen","lin_x","yuting","zhang"}[i],
+                r.tasks.Add(new TaskInfo {pauseMinutes=20,renewWindowMinutes=5,kind=i==2?"manual":"command",id="e2344577a12f332"+i,name=names[i],user="LAB\\"+new[]{"chen","lin_x","yuting","zhang"}[i],
                     status=i==0?"running":"queued",mine=i==0,position=i==0?(int?)null:i,
                     submittedAt=now.AddMinutes(-126+i*25).ToString("o"),startedAt=i==0?now.AddMinutes(-94).ToString("o"):null});
             var usage=new UsageReport{today=Key(now.AddHours(8)),started=Key(now.AddHours(8).AddDays(-520))};
@@ -112,7 +112,7 @@ namespace LabQueue
             await WaitFor("[data-page=agent] [data-guide=config]");
             Check(await Js(@"document.querySelector('[data-guide=config]').textContent==="+json.Serialize("codex mcp add lab_gpu_queue -- '"+launcher+"' mcp")+@" &&
                 document.querySelector('.agent-check').textContent.includes('service') && document.querySelector('.agent-check').textContent.includes('LAB\\chen') &&
-                document.querySelectorAll('.agent-tools dt').length===12 && !document.querySelector('[data-nav=updates]')")=="true",
+                document.querySelectorAll('.agent-tools dt').length===12 && !document.querySelector('[data-nav=updates],[data-nav=settings]')")=="true",
                 "ordinary users can discover the MCP guide with launcher path, expected identity and all shared tools");
             await TextButton(".agent-topics button","提交并等待");
             await Save("agent");
@@ -156,6 +156,9 @@ namespace LabQueue
             await Click("[aria-label=深色模式]");
             await Click("[data-nav=queue]");
             r.admin=true;
+            await Show(r);await Click("[data-nav=settings]");
+            await Save("pause-settings");
+            await Click("[data-nav=queue]");
             var colors=new HashSet<string>();
             foreach(int temp in new[]{36,70,85}){
                 r.gpu.temperature=temp;r.gpu.powerWatts=temp==36?45:300;
@@ -234,7 +237,44 @@ namespace LabQueue
                 await Save("edit-dialog");
                 await Click("dialog .modal-head button");
             }finally{Core.WebMessageReceived-=commandPreview;}
-            r.admin=true;r.tasks.RemoveAt(0);
+            r.tasks.RemoveAt(0);
+            person.status="paused";person.position=null;
+            person.pauseUntil=DateTime.UtcNow.AddSeconds(274).ToString("o");
+            r.tasks[1].position=1;r.tasks[2].position=2;
+            await Show(r);
+            await WaitFor(".reservation [data-action=extend]:enabled");
+            await Save("pause-active");
+            person.pauseCause="timed_out";person.commandRunning=true;person.attempt=1;
+            person.timeLimitMinutes=60;person.runSince=now.AddHours(-1).ToString("o");
+            await Show(r);
+            await WaitFor(".reservation .reserve-cause");
+            Check(await Js(@"document.querySelector('.reservation [data-action=resume-task]').title.includes('无上限') &&
+                !document.querySelector('.reservation').innerText.includes('修改命令')")=="true",
+                "live timeout explains unlimited resume and hides command editing");
+            await Save("timeout-live");
+            await Click(".reservation [data-action=freeze]");
+            await WaitFor("dialog .confirm");
+            Check(await Js(@"document.querySelector('.confirm').innerText.includes('立即终止命令及其子进程')")=="true",
+                "early freeze warns before stopping a live timeout command");
+            await TextButton("dialog .modal-actions button","返回");
+            person.commandRunning=false;person.pauseCause="failed";person.runSince=null;person.exitCode=7;
+            person.previousRunMs=3672000;
+            await Show(r);
+            Check(await Js(@"document.querySelector('.reservation').innerText.includes('退出码 7') &&
+                document.querySelector('.reservation').innerText.includes('修改命令')")=="true",
+                "failure recovery shows the exit code, personal log and edit action");
+            await Save("failure-hold");
+            form.Size=form.MinimumSize;
+            await Click("[data-menu='"+person.id+"']");
+            await Save("pause-small");
+            Check(await Js(@"(()=>{const m=document.querySelector('.menu').getBoundingClientRect();
+                return m.top>=0 && m.bottom<=innerHeight && m.right<=innerWidth &&
+                  [...document.querySelectorAll('main,.reservation,.reserve-foot,.jobs-table')].every(el=>el.scrollWidth<=el.clientWidth+1)})()")=="true",
+                "pause controls and expanded menu fit the minimum window");
+            form.ClientSize=normalSize;
+            await Js("window.dispatchEvent(new Event('resize'))");
+            r.admin=true;person.pauseUntil=null;person.pauseCause=null;person.exitCode=null;
+            person.timeLimitMinutes=null;person.previousRunMs=0;
             person.kind="manual";person.status="ready";person.position=null;
             person.readyUntil=now.AddMinutes(10).ToString("o");
             r.tasks[1].position=1;r.tasks[2].position=2;

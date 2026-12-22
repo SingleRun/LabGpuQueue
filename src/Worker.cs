@@ -127,7 +127,8 @@ namespace LabQueue
             if(!reply.ok) return 125;
             string path=Common.LogPath(id);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete))
+            int attempt=reply.task==null?1:reply.task.attempt;
+            using(var stream=new FileStream(path,attempt>1?FileMode.Append:FileMode.CreateNew,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete))
             using(var log=TextWriter.Synchronized(new StreamWriter(stream,new UTF8Encoding(false)) {AutoFlush=true}))
             {
                 try
@@ -144,6 +145,7 @@ namespace LabQueue
                     if(!si.EnvironmentVariables.ContainsKey("PYTHONIOENCODING")) si.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";
                     si.EnvironmentVariables["CUDA_VISIBLE_DEVICES"]=Common.Demo?"-1":reply.gpuUuid;
                     si.EnvironmentVariables["GPUQ_JOB_ID"]=id;
+                    if(attempt>1)log.WriteLine("\r\n[GPUQ] ── 第 {0} 次执行 ──",attempt);
                     log.WriteLine("[GPUQ] {0}  {1}  {2}",DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),id,Common.Demo?"demo / CPU":reply.gpuUuid);
                     using(var child=Process.Start(si))
                     {

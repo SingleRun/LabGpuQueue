@@ -170,6 +170,17 @@ namespace LabQueue
                 Letter expired=null;q.DeliverOne(m=>expired=m);
                 Check(expired.Body.Contains("超时") && Op(q,me,"get",late.id).task.readyDelivery=="skipped" && !q.DeliverOne(m=>{}),
                     "expired reservation suppresses stale turn mail but still sends selected timeout");
+                Check(expired.Body.Contains("自动暂停") && expired.Body.Contains("续钟") && !expired.Body.Contains("结束时间"),
+                    "timeout mail reports a reservation instead of announcing completion");
+                Op(q,me,"cancel",late.id);
+                var later=q.Handle(me,req).task;
+                q.Tick();q.Running.readyUntil=DateTime.UtcNow.AddSeconds(-1).ToString("o");q.Tick();
+                Op(q,me,"resume-task",later.id);Op(q,me,"finish",later.id);
+                Letter firstEvent=null,lastEvent=null;
+                q.DeliverOne(m=>firstEvent=m);q.DeliverOne(m=>lastEvent=m);
+                Check(firstEvent.Body.Contains("自动暂停") && firstEvent.Subject.Contains("超时") &&
+                    lastEvent.Subject.Contains("名额已释放") && !q.DeliverOne(m=>{}),
+                    "retry before SMTP delivery preserves both the original timeout event and the later result");
                 var quick=q.Handle(me,req).task;
                 q.Tick();Op(q,me,"start",quick.id);
                 Letter fast=null;q.DeliverOne(m=>fast=m);

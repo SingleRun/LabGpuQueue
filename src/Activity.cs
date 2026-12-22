@@ -215,7 +215,7 @@ namespace LabQueue
             }
             starts=next;
             card.observing=card.monitoring.Count(p=>p.candidateReason=="warming_up");
-            if(card.unmeasured.Count>0 && card.counterWarning==null)card.counterWarning="部分计算进程缺少计数器，暂不判断。";
+            if(card.unmeasured.Count>0 && card.counterWarning==null)card.counterWarning=Card.MissingCounters;
         }
     }
 }

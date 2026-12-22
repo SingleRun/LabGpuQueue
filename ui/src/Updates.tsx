@@ -1,7 +1,7 @@
 import {useState} from 'react'
 import {ArrowUpCircle,CheckCircle2,Clock3,FileArchive,Monitor,PackageCheck,Radio,RefreshCw,ShieldCheck,Users} from 'lucide-react'
 import {call} from './bridge'
-import {time,type Snapshot,type UpdateView} from './model'
+import {inSlot,time,type Snapshot,type UpdateView} from './model'
 import {Avatar} from './Jobs'
 
 const labels:Record<string,string>={idle:'运行正常',scheduled:'已预约',waiting:'等待切换',checking:'正在验证新版',completed:'发布完成',cancelled:'已撤回',failed:'发布失败',rolled_back:'已回滚'}
@@ -18,7 +18,7 @@ export function Updates({state:s,connected,restart}:{state:Snapshot;connected:bo
   const clients=u.clients??[]
   const online=clients.filter(c=>c.online)
   const waiting=['scheduled','waiting','checking'].includes(u.phase)
-  const running=s.tasks.find(j=>j.status==='running'||j.status==='ready')
+  const running=s.tasks.find(inSlot)
   const count=s.tasks.filter(j=>j.status==='queued'||j.status==='held').length
   const selectedRelease=selected?.release
   const due=policy==='schedule'&&date?new Date(date+':00+08:00'):null
@@ -84,7 +84,7 @@ export function Updates({state:s,connected,restart}:{state:Snapshot;connected:bo
       <section className="panel release-load">
         <div className="panel-title"><Monitor/><h2>当前负载</h2></div>
         <div className="load-counts"><div><b>{online.length}</b>在线客户端</div><div><b>{running?1:0}</b>在用名额</div><div><b>{count}</b>候排任务</div></div>
-        {running?<div className="release-job"><Avatar user={running.user}/><div><strong className="truncate">{running.name}</strong><small>{running.user} · {running.status==='ready'?'待确认':'运行中'}</small></div></div>:<div className="release-job free"><CheckCircle2/>当前没有实验占用队列名额</div>}
+        {running?<div className="release-job"><Avatar user={running.user}/><div><strong className="truncate">{running.name}</strong><small>{running.user} · {running.status==='ready'?'待确认':running.status==='paused'?'已暂停，保留名额中':'运行中'}</small></div></div>:<div className="release-job free"><CheckCircle2/>当前没有实验占用队列名额</div>}
         <div className="panel-title"><Users/><h2>客户端版本</h2><small className="push">{sync} / {online.length} 已同步</small></div>
         <div className="client-list">{!clients.length&&<p className="muted">等待客户端报告版本…</p>}
           {clients.map(c=>{

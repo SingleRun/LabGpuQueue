@@ -11,37 +11,63 @@ namespace LabQueue
     {
         public string id, sid, user, name, payload, status, submittedAt, startedAt, endedAt, reason;
         public string kind="command", readyUntil, instance, program, yieldTo;
-        public int session, minutes, commandRevision;
+        public int session, minutes, commandRevision, attempt;
+        public bool pauseOnTurn,pauseExpired;
+        public string pauseUntil,pauseStartedAt,segmentAt;
+        public int pauseMinutes,renewWindowMinutes,extensionCount;
+        public long runTicks,pauseLeftTicks,limitStartTicks;
+        public string pauseCause;
+        public bool timeoutRunning;
+        internal bool Executing {get{return status=="running" || timeoutRunning;}}
+        internal bool CommandRunning {get{return !Manual && Executing;}}
+        internal string RunSince {get{return segmentAt??startedAt;}}
+        internal long RunTicks(DateTime now)
+        {
+            return runTicks+(Executing && RunSince!=null?Math.Max(0,(now-Common.Date(RunSince)).Ticks):0);
+        }
+        internal bool Editable {get{return !Manual && (Pending || (status=="paused" && !timeoutRunning));}}
+        internal Record Copy(){return (Record)MemberwiseClone();}
         public bool useDefaultManualLimit;
         public bool showTerminal=true;
         public MailSelection notify;
         public string mailKey;
         public MailTicket turnMail,endMail;
+        public List<MailTicket> pauseMail;
         internal void NotifyTurn()
         {
-            if(notify!=null && notify.ready && turnMail==null)turnMail=new MailTicket{deadline=readyUntil};
+            if(notify!=null && notify.ready && turnMail==null)turnMail=new MailTicket{deadline=pauseUntil??readyUntil};
         }
         internal int? terminalPid;
         internal ClaimWindow claim;
         internal bool Pending {get {return status=="queued" || status=="held";}}
         internal bool Manual {get {return kind=="manual";}}
         public int? exitCode, pid;
-        internal TaskInfo View(Caller c)
+        internal TaskInfo View(Caller c,Options options=null)
         {
+            int remaining=pauseUntil==null?0:Math.Max(0,(int)Math.Ceiling((Common.Date(pauseUntil)-DateTime.UtcNow).TotalSeconds));
+            var receipt=endMail??(pauseMail==null?null:pauseMail.LastOrDefault());
             return new TaskInfo {id=id,user=user,name=name,status=status,submittedAt=submittedAt,startedAt=startedAt,
                 endedAt=endedAt,reason=reason,mine=sid==c.Sid,exitCode=exitCode,pid=pid,
+                pauseCause=pauseCause,commandRunning=CommandRunning,pauseOnTurn=pauseOnTurn,hasGpuControl=status=="paused" || status=="running" || status=="ready",
+                pauseUntil=pauseUntil,remainingSeconds=remaining,extensionCount=extensionCount,pauseExpired=pauseExpired,
+                pauseMinutes=pauseMinutes!=0?pauseMinutes:options==null?0:options.pauseMinutes,
+                renewWindowMinutes=renewWindowMinutes!=0?renewWindowMinutes:options==null?0:options.renewWindowMinutes,
+                canExtend=sid==c.Sid && remaining>0 && remaining<=renewWindowMinutes*60,canEditCommand=sid==c.Sid && Editable,
+                previousRunMs=runTicks/TimeSpan.TicksPerMillisecond,runSince=Executing?RunSince:null,attempt=attempt,
                 kind=kind,readyUntil=readyUntil,program=program,terminalPid=sid==c.Sid?terminalPid:null,
                 showTerminal=sid==c.Sid && !Manual?(bool?)showTerminal:null,
                 claimActivity=sid==c.Sid && claim!=null?claim.Current:null,
                 notify=sid==c.Sid?notify:null,
                 readyDelivery=sid==c.Sid && turnMail!=null?turnMail.state:null,
-                finishDelivery=sid==c.Sid && endMail!=null?endMail.state:null,
-                timeLimitMinutes=minutes==0 ? (int?)null : minutes };
+                finishDelivery=sid==c.Sid && receipt!=null?receipt.state:null,
+                timeLimitMinutes=Manual && minutes==0 ? (int?)null : minutes };
         }
     }
 
     public sealed class Options
     {
+        public const int DefaultPause=20, DefaultWindow=5;
+        public int pauseMinutes=DefaultPause,renewWindowMinutes=DefaultWindow;
         public int maxMinutes=0, manualGraceMinutes=10;
         public string gpuUuid="";
         public int windowSeconds=60, thresholdPercent=10;
@@ -80,6 +106,7 @@ namespace LabQueue
             activity=new ActivityWindow(settings.windowSeconds,settings.thresholdPercent,60);
             if(settings.maxMinutes<0 || settings.maxMinutes>525600) throw new InvalidDataException("maxMinutes 超出范围。");
             if(settings.manualGraceMinutes<1 || settings.manualGraceMinutes>120) throw new InvalidDataException("manualGraceMinutes 应为 1 至 120。");
+            if(!ValidPolicy(settings.pauseMinutes,settings.renewWindowMinutes))throw new InvalidDataException("暂停时长或续钟窗口设置无效。");
             Directory.CreateDirectory(dir);
             single=new FileStream(Path.Combine(dir,"server.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             path=Path.Combine(dir,"queue.json");
@@ -91,7 +118,12 @@ namespace LabQueue
                 mail=new MailCenter(dir);
                 var j=Running;
                 if(checking && j!=null)throw new InvalidDataException("升级前必须释放当前名额。");
-                if(j!=null && !j.Manual) End(j,"interrupted",null,"调度器上次中断，实验未自动重跑。");
+                if(j!=null && j.status=="paused") {
+                    if(j.timeoutRunning)PauseForIssue(j,"interrupted",null,"调度服务中断，原命令已停止，未自动重跑。");
+                    if(j.pauseUntil==null || Common.Date(j.pauseUntil)<=DateTime.UtcNow)Freeze(j,true);
+                    j=null;
+                }
+                if(j!=null && !j.Manual) PauseForIssue(j,"interrupted",null,"调度器上次中断，实验未自动重跑。");
                 if(j!=null && j.Manual && j.pid.HasValue)
                 {
                     bound=Native.Watch(j.pid.Value,j.sid,j.instance);
@@ -126,17 +158,14 @@ namespace LabQueue
         }
         void End(Record j,string status,int? exit,string reason)
         {
-            if(j.status=="running")
-            {
-                var now=DateTime.UtcNow;
-                ledger.Account(j,now);
-                ledger.Flush(now,true);
-            }
+            AccountSegment(j,DateTime.UtcNow);
+            ClearPause(j);
+            j.pauseCause=null;
             j.status=status; j.endedAt=Common.Now(); j.reason=reason; j.exitCode=exit;
             if(j.notify!=null && j.notify.Includes(status) && j.endMail==null)j.endMail=new MailTicket();
             j.payload=null; j.pid=null; j.instance=null; j.readyUntil=null; j.yieldTo=null;j.claim=null;
         }
-        internal Record Running { get {return state.jobs.SingleOrDefault(j=>j.status=="running" || j.status=="ready");} }
+        internal Record Running { get {return state.jobs.SingleOrDefault(j=>j.status=="running" || j.status=="ready" || j.status=="paused");} }
         internal List<Record> Waiting()
         {
             var list=state.jobs.Where(j=>j.status=="queued").ToList();
@@ -194,7 +223,7 @@ namespace LabQueue
                 gpu=card;
                 // A pending claim should not lock the waiting quota after its process exits.
                 bool changed=false;
-                foreach(var job in state.jobs.Where(j=>j.Manual && j.Pending && j.pid.HasValue))
+                foreach(var job in state.jobs.Where(j=>j.Manual && j.status=="queued" && !j.pauseOnTurn && j.pid.HasValue))
                 {
                     if(samples.Any(p=>p.pid==job.pid && p.instance==job.instance && p.ownerSid==job.sid)) continue;
                     using(var probe=Native.Watch(job.pid.Value,job.sid,job.instance))
@@ -223,8 +252,8 @@ namespace LabQueue
         }
         Reply Duplicate(Caller caller,Record existing)
         {
-            var reply=Reply.Fail("already_queued","这个 Windows 账号已有一个候排任务，暂停排队也会保留名额。");
-            reply.task=existing.View(caller);
+            var reply=Reply.Fail("already_queued","这个 Windows 账号已有一个候排任务，冻结任务也会保留名额。");
+            reply.task=existing.View(caller,config);
             if(existing.status=="queued") reply.task.position=Waiting().IndexOf(existing)+1;
             return reply;
         }
@@ -252,7 +281,7 @@ namespace LabQueue
         void StartManual(Record job,ProcessWatch watch)
         {
             if(job.Pending)job.NotifyTurn();
-            if(job.status!="running") job.startedAt=Common.Now();
+            if(job.status!="running") StartSegment(job);
             job.status="running";job.readyUntil=null;job.yieldTo=null;
             state.lastSid=job.sid;
             bound=watch;
@@ -280,6 +309,10 @@ namespace LabQueue
         {
             if(DeviceError()!=null) return Reply.Fail("gpu_error",DeviceError());
             if(caller.Session<=0) return Reply.Fail("denied","请在本人的 Windows 登录会话中认领进程。");
+            var reservation=Running;
+            if((reservation!=null && reservation.status=="paused" && reservation.sid==caller.Sid) ||
+                (entry!=null && entry.sid==caller.Sid && entry.pauseOnTurn))
+                return Reply.Fail("invalid_state","任务已暂停，请先继续任务再认领进程。");
             var sample=samples.FirstOrDefault(p=>p.pid==req.pid && p.instance==req.instance && p.ownerSid==caller.Sid);
             if(sample==null || !Eligible(sample) || (process!=null && process.Contains(req.pid)))
                 return Reply.Fail("not_candidate","请核对本人进程。该进程须采满 60 秒，GPU 均值至少为 "+config.thresholdPercent+"%。");
@@ -308,7 +341,7 @@ namespace LabQueue
                     if(error!=null) return error;
                 }
                 entry.pid=req.pid;entry.instance=req.instance;entry.program=sample.program;
-                if(entry==Running || (Running==null && Blocked()==null && Waiting().FirstOrDefault()==entry))
+                if(!entry.pauseOnTurn && (entry==Running || (Running==null && Blocked()==null && Waiting().FirstOrDefault()==entry)))
                 {
                     StartManual(entry,watch);
                     watch=null;
@@ -330,7 +363,19 @@ namespace LabQueue
                     return Reply.Fail("maintenance","调度服务正在更新，请稍后按原任务编号查询。");
                 if(req.op=="update-cancel")return CancelUpdate(caller,req.target);
                 if(req.op.StartsWith("mail-",StringComparison.Ordinal))return mail.Configure(caller,req);
+                if(req.op=="set-pause-policy")return SetPolicy(caller,req);
+                if(!checking && !frozen && fault==null)
+                {
+                    var live=Running;
+                    bool watching=live!=null && live.timeoutRunning && live.id==req.id;
+                    PollPause();
+                    // A request to continue a live process must never turn into a retry.
+                    if(watching && req.op=="resume-task" && !live.timeoutRunning)
+                        return Reply.Fail("invalid_state","原命令刚刚结束，请核对结果后再操作。");
+                }
                 var reply=new Reply {user=caller.Name,admin=caller.Admin,mode=Common.Demo?"demo":"service",
+                    pauseMinutes=config.pauseMinutes,renewWindowMinutes=config.renewWindowMinutes,
+                    defaultPauseMinutes=Options.DefaultPause,defaultRenewWindowMinutes=Options.DefaultWindow,
                     maxMinutes=config.maxMinutes,manualGraceMinutes=config.manualGraceMinutes};
                 var entry=state.jobs.FirstOrDefault(j=>j.id==req.id);
                 if(req.op=="fetch")
@@ -338,6 +383,7 @@ namespace LabQueue
                     if(entry==null || entry.Manual || entry.status!="running" || entry.sid!=caller.Sid || process==null ||
                        process.Pid!=caller.Pid || process.Exited || claimed) return Reply.Fail("denied","不是已获调度的执行进程。");
                     claimed=true;
+                    reply.task=entry.View(caller,config);
                     reply.payload=entry.payload;reply.gpuUuid=activeUuid;
                     return reply;
                 }
@@ -368,8 +414,8 @@ namespace LabQueue
                     case "read-command":case "edit-command":
                         if(entry==null)return Reply.Fail("not_found","没有该任务，或记录已过期。");
                         if(entry.sid!=caller.Sid)return Reply.Fail("denied","只有提交者可以查看或修改命令。");
-                        if(entry.Manual || !entry.Pending)
-                            return Reply.Fail("invalid_state","只能修改正在排队或已暂停排队的命令实验。");
+                        if(!entry.Editable)
+                            return Reply.Fail("invalid_state",entry.timeoutRunning?"原命令仍在运行，暂时无法修改。":"只能修改正在排队、已暂停或已冻结的命令实验。");
                         if(req.op=="read-command")reply.payload=entry.payload;
                         else
                         {
@@ -381,17 +427,16 @@ namespace LabQueue
                             entry.payload=req.payload;
                             entry.commandRevision++;
                             try {Save();} catch {entry.payload=old;entry.commandRevision--;throw;}
-                            reply.message="命令已修改，排队顺序保持不变。";
+                            reply.message="命令已修改，任务状态和排位保持不变。";
                         }
                         reply.revision=entry.commandRevision;
                         break;
-                    case "move-last":case "hold":case "unhold":
-                        if(entry==null) return Reply.Fail("not_found","没有该任务，或记录已过期。");
-                        if(entry.sid!=caller.Sid) return Reply.Fail("denied","只能调整自己的候排任务。");
-                        if(entry.status!=(req.op=="unhold"?"held":"queued"))
-                            return Reply.Fail("invalid_state","任务状态已变更。只能调整候排任务，暂停的任务请先恢复。");
-                        ToBack(entry,req.op=="hold"?"held":"queued");
-                        Save();break;
+                    case "move-last":case "hold":case "unhold":case "freeze":case "unfreeze":
+                    case "pause-task":case "resume-task":case "extend":
+                        try {error=ManageTask(caller,entry,req,reply);}
+                        catch(IOException){return Reply.Fail("storage_error",fault??"未能保存任务，请刷新后核对状态。");}
+                        if(error!=null)return error;
+                        break;
                     case "start":
                         if(entry==null) return Reply.Fail("not_found","没有该任务。");
                         if(entry.sid!=caller.Sid) return Reply.Fail("denied","只能确认自己的任务。");
@@ -429,31 +474,32 @@ namespace LabQueue
                 {
                     reply.update=UpdateStatus(caller,req);
                     reply.mail=mail.View(caller,req.mailDetails);
-                    reply.gpu=gpu;
-                    var personal=DeviceError()!=null?new List<Outside>():
+                    var current=Running;
+                    var debugging=current!=null && current.status=="paused"?current.sid:null;
+                    reply.gpu=debugging==null || gpu==null?gpu:gpu.DuringReservation(debugging);
+                    var personal=DeviceError()!=null || debugging==caller.Sid?new List<Outside>():
                         samples.Where(p=>p.ownerSid==caller.Sid && !state.jobs.Any(j=>j.Pending &&
                             j.pid==p.pid && j.instance==p.instance))
                         .OrderBy(p=>p.gpuType=="G"?2:p.gpuType=="C+G"?1:0)
                         .ThenBy(p=>p.program,StringComparer.OrdinalIgnoreCase).ThenBy(p=>p.pid).ToList();
                     // Never turn monitoring into a cross-account list of claimable processes.
                     reply.candidates=personal.Where(Eligible).ToList();
-                    reply.monitorCandidates=DeviceError()==null?gpu.monitoring.ToList():new List<Outside>();
+                    reply.monitorCandidates=DeviceError()==null?gpu.monitoring.Where(p=>debugging==null || p.ownerSid!=debugging).ToList():new List<Outside>();
                     if(req.includeTrend)reply.trend=trend.Since(DateTime.UtcNow.AddSeconds(-60));
                     reply.tasks=new List<TaskInfo>();
-                    var current=Running;
-                    if(current!=null) reply.tasks.Add(current.View(caller));
+                    if(current!=null) reply.tasks.Add(current.View(caller,config));
                     for(int i=0;i<pending.Count;i++)
                     {
-                        var item=pending[i].View(caller);item.position=i+1;reply.tasks.Add(item);
+                        var item=pending[i].View(caller,config);item.position=i+1;reply.tasks.Add(item);
                     }
-                    foreach(var held in state.jobs.Where(j=>j.status=="held")) reply.tasks.Add(held.View(caller));
+                    foreach(var held in state.jobs.Where(j=>j.status=="held")) reply.tasks.Add(held.View(caller,config));
                     if(!req.activeOnly)
                         foreach(var past in state.jobs.Where(j=>j.endedAt!=null).OrderByDescending(j=>j.endedAt))
-                            reply.tasks.Add(past.View(caller));
+                            reply.tasks.Add(past.View(caller,config));
                 }
                 else if(entry!=null)
                 {
-                    reply.task=entry.View(caller);
+                    reply.task=entry.View(caller,config);
                     if(entry.status=="queued") reply.task.position=pending.IndexOf(entry)+1;
                 }
                 return reply;
@@ -468,30 +514,35 @@ namespace LabQueue
         }
         bool CheckCurrent(Record current)
         {
-            var age=DateTime.UtcNow-Common.Date(current.startedAt);
+            if(current.status=="paused")return PollPause();
+            var age=TimeSpan.FromTicks(current.RunTicks(DateTime.UtcNow)-current.limitStartTicks);
             if(current.Manual)
             {
                 if(current.status=="ready" && DateTime.UtcNow>=Common.Date(current.readyUntil))
-                    End(current,"timed_out",null,"未在保留时间内确认开始或认领进程，已释放名额。");
+                    PauseForIssue(current,"timed_out",null,"未在启动窗口内确认开始或认领进程。");
                 else if(current.status=="ready") return false;
                 else if(bound!=null && !bound.Alive)
                     End(current,"released",null,"认领进程已退出，已自动释放名额。");
                 else if(bound!=null && current.claim.Complete)
                     End(current,"released",null,"认领进程最近 60 秒的单核 CPU、GPU 和读写均值均低于阈值，判定任务已完成，已自动释放名额。外部程序仍可运行。");
                 else if(current.minutes>0 && age.TotalMinutes>=current.minutes)
-                    End(current,"timed_out",null,"使用时间已到，仅释放名额，未停止外部进程。");
+                    PauseForIssue(current,"timed_out",null,"已达到手动任务时限。外部程序由本人管理，到期只释放名额。");
                 else return false;
             }
-            else if(process==null) End(current,"interrupted",null,"执行进程未启动。");
+            else if(process==null) PauseForIssue(current,"interrupted",null,"执行进程未启动。");
             else if(process.Exited)
             {
                 int exit=process.ExitCode;
-                if(!claimed) End(current,"failed",exit,"执行进程未能领取任务，请检查会话及安装。");
-                else End(current,exit==0?"succeeded":"failed",exit,exit==0?null:"实验退出码 "+exit+"，请查看个人日志。");
+                if(!claimed) PauseForIssue(current,"failed",exit,"执行进程未能领取任务，请检查会话及安装。");
+                else if(exit!=0)PauseForIssue(current,"failed",exit,FailureReason(exit));
+                else End(current,"succeeded",exit,null);
             }
-            else if(!claimed && age.TotalSeconds>35) End(current,"failed",null,"执行进程领取任务超时。");
-            else if(current.minutes>0 && age.TotalMinutes>=current.minutes) End(current,"timed_out",null,"已达到运行时限。");
+            else if(!claimed && (DateTime.UtcNow-Common.Date(current.RunSince)).TotalSeconds>35)
+                PauseForIssue(current,"failed",null,"执行进程领取任务超时。");
+            else if(current.minutes>0 && age.TotalMinutes>=current.minutes)
+                PauseForIssue(current,"timed_out",null,"原命令仍在运行。继续任务将取消运行时限，倒计时结束将停止命令及子进程。",true);
             else return false;
+            if(current.status=="paused"){Save();return false;}
             Release();Save();return true;
         }
         public void Tick()
@@ -499,7 +550,7 @@ namespace LabQueue
             lock(gate)
             {
                 if(stopped) return;
-                if(fault!=null) Save();
+                if(fault!=null){if(!ExpirePause())Save();}
                 if(Maintenance())return;
                 var current=Running;
                 var now=DateTime.UtcNow;
@@ -509,6 +560,7 @@ namespace LabQueue
                 if(Blocked()!=null) return;
                 var next=Waiting().FirstOrDefault();
                 if(next==null) return;
+                if(next.pauseOnTurn){BeginPause(next);return;}
                 if(next.Manual)
                 {
                     if(next.pid.HasValue)
@@ -520,29 +572,37 @@ namespace LabQueue
                     }
                     else
                     {
-                        next.status="ready";next.startedAt=Common.Now();state.lastSid=next.sid;
+                        next.status="ready";state.lastSid=next.sid;
+                        if(next.runTicks==0)next.startedAt=Common.Now();
                         next.readyUntil=DateTime.UtcNow.AddMinutes(config.manualGraceMinutes).ToString("o");
                         next.NotifyTurn();
                     }
                     Save();return;
                 }
-                next.status="running";next.startedAt=Common.Now();state.lastSid=next.sid;
-                // Commit before creating the process. A restart never launches the same task twice.
-                Save();
-                try
-                {
-                    activeUuid=gpu.uuid;
-                    process=Experiment.Start(next);
-                    next.pid=process.Pid;next.terminalPid=process.TerminalPid;
-                    next.NotifyTurn();
-                }
-                catch(Exception ex)
-                {
-                    Release();
-                    End(next,"failed",null,"启动失败。"+Common.Clean(ex.Message,200));Save();
-                }
-                if(next.turnMail!=null)Save();
+                Launch(next);
             }
+        }
+        void Launch(Record next,Record before=null)
+        {
+            var previousSid=state.lastSid;
+            if(before==null)before=next.Copy();
+            StartSegment(next);
+            next.status="running";next.attempt++;state.lastSid=next.sid;
+            // Commit before creating the process. A restart never launches the same task twice.
+            SaveSlot(next,before,previousSid);
+            try
+            {
+                activeUuid=gpu.uuid;
+                process=Experiment.Start(next);
+                next.pid=process.Pid;next.terminalPid=process.TerminalPid;
+                next.NotifyTurn();
+            }
+            catch(Exception ex)
+            {
+                Release();
+                PauseForIssue(next,"failed",null,"启动失败。"+Common.Clean(ex.Message,200));Save();return;
+            }
+            if(next.turnMail!=null)Save();
         }
         internal bool DeliverOne(Action<Letter> deliver)
         {
@@ -579,8 +639,8 @@ namespace LabQueue
                     var current=Running;
                     ledger.Account(current,DateTime.UtcNow);
                     ledger.Flush(DateTime.UtcNow,true);
-                    Release();
-                    if(current!=null && !current.Manual) End(current,"interrupted",null,"服务停止，实验未自动重跑。");
+                    if(current!=null && current.CommandRunning)PauseForIssue(current,"interrupted",null,"服务停止，实验未自动重跑。");
+                    else Release();
                     Save();
                 }
                 finally {single.Dispose();}

@@ -26,7 +26,7 @@ namespace LabQueue
             if(!Common.Demo && !WindowsIdentity.GetCurrent().IsSystem)
                 throw new UnauthorizedAccessException("正式调度器必须作为 Windows 服务启动。");
             string cfg=Path.Combine(dir,"config.json");
-            config=!Common.Demo && File.Exists(cfg) ? Common.Parse<Options>(File.ReadAllText(cfg,Common.Utf8)) : new Options();
+            config=File.Exists(cfg) ? Common.Parse<Options>(File.ReadAllText(cfg,Common.Utf8)) : new Options();
             queue=new Scheduler(dir,config,store,trial);
             try
             {

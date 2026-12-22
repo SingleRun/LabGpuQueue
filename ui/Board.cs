@@ -17,7 +17,11 @@ namespace LabQueue
     {
         public string op,id,command,cwd,name,instance,kind;
         public int minutes,pid,seq,year,sidebar;
-        public int? revision;
+        public int? revision,expectedAttempt;
+        public bool confirmStop;
+        public bool? expectedCommandRunning;
+        public string expectedPauseUntil;
+        public int pauseMinutes,renewWindowMinutes,previousPauseMinutes,previousRenewWindowMinutes;
         public bool showTerminal=true;
         public MailSelection notify;
         public string address,mailSecret,verification;
@@ -102,7 +106,10 @@ namespace LabQueue
                 if(backgroundTrend==null)backgroundTrend=new GpuTrend();
                 StopMeter();
             }
-            else {lastSnapshot=null;RefreshStatus();}
+            else {
+                if(tray!=null)tray.Visible=false;
+                lastSnapshot=null;RefreshStatus();
+            }
         }
         void StopMeter()
         {
@@ -264,6 +271,13 @@ namespace LabQueue
                     if(a.kind=="manual")return Wire.Call(new Request{op="submit",kind="manual",name=a.name,minutes=a.minutes,notify=a.notify});
                     if(a.kind!="command")return Reply.Fail("invalid","请选择启动方式。");
                     return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify,a.showTerminal);
+                case "set-pause-policy":
+                    return Wire.Call(new Request{op=a.op,pauseMinutes=a.pauseMinutes,renewWindowMinutes=a.renewWindowMinutes,
+                        previousPauseMinutes=a.previousPauseMinutes,previousRenewWindowMinutes=a.previousRenewWindowMinutes});
+                case "pause-task":case "resume-task":case "extend":case "freeze":case "unfreeze":
+                    if(!Common.ValidId(a.id))break;
+                    return Wire.Call(new Request{op=a.op,id=a.id,confirmStop=a.confirmStop,
+                        expectedAttempt=a.expectedAttempt,expectedCommandRunning=a.expectedCommandRunning,expectedPauseUntil=a.expectedPauseUntil});
                 case "read-command":return Submitter.Command(a.id);
                 case "edit-command":
                     if(!a.revision.HasValue)return Reply.Fail("invalid","请先读取原命令。");

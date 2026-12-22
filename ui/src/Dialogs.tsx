@@ -139,9 +139,9 @@ export function EditCommand({job,current,close,done}:{job:Job;current?:Job;close
       {original?<><label className="field">工作目录<input readOnly value={original.cwd} title={original.cwd}/></label>
         <label className="field">实验命令<textarea name="editCommand" className="mono" value={line}
           autoFocus required spellCheck={false} readOnly={!canEdit||busy} onChange={e=>{setLine(e.target.value);fail('')}}/></label>
-        <div className="helper"><Info/>保存后保留原排位和其他设置。编辑期间仍会正常派发，请在实验开始前保存。</div>
+        <div className="helper"><Info/>{current?.status==='paused'?'编辑期间倒计时继续。超时后仍可保存命令，解冻后重新排队。':current?.status==='held'?'保存后任务仍保持冻结。解冻后将从队尾重新排队。':current?.pauseOnTurn?'保存后仍保留排位，轮到时开始倒计时，不会自动执行。':'保存后保留原排位和其他设置。编辑期间仍会正常派发，请在实验开始前保存。'}</div>
       </>:!error&&canEdit&&<p className="muted">正在读取你的实验命令…</p>}
-      {(!canEdit||error)&&<div role="alert" className="form-error">{!canEdit?'实验已离开候排队列，无法再修改命令。':error}</div>}
+      {(!canEdit||error)&&<div role="alert" className="form-error">{!canEdit?'实验状态已变化，无法再修改命令。':error}</div>}
       <div className="modal-actions">
         {error&&canEdit&&<button type="button" className="link" onClick={()=>{setOriginal(undefined);fail('');reload(x=>x+1)}}>重新加载原命令</button>}
         <button type="button" className="btn" disabled={busy} onClick={close}>取消</button>
@@ -168,12 +168,12 @@ export function Details({job:j,admin,act,close}:{job:Job;admin:boolean;act:Actio
         if(!disposed)setLog(r.log||'暂无日志。')
       }catch(e){if(!disposed)setLog((e as Error).message)}
       polling=false
-      if(!disposed&&!document.hidden&&j.status==='running')timer=window.setTimeout(poll,2500)
+      if(!disposed&&!document.hidden&&(j.status==='running'||j.commandRunning))timer=window.setTimeout(poll,2500)
     }
     document.addEventListener('visibilitychange',poll)
     poll()
     return ()=>{disposed=true;clearTimeout(timer);document.removeEventListener('visibilitychange',poll)}
-  },[j.id,j.status,readable])
+  },[j.id,j.status,j.commandRunning,readable])
   const follow=useRef(true)
   useEffect(()=>{const el=viewer.current;if(el&&follow.current)el.scrollTop=el.scrollHeight},[log])
   return <Modal title="实验详情" wide close={close}>
@@ -182,7 +182,7 @@ export function Details({job:j,admin,act,close}:{job:Job;admin:boolean;act:Actio
       <span>提交者<b>{j.user}</b></span><span>启动方式<b>{modeLabel(j)} {j.pid&&' · PID '+j.pid}</b></span>
       <span>任务编号<button onClick={()=>{act('copy',j);setCopied(true)}}>{j.id}{copied?<Check/>:<Copy/>}</button></span>
       <span>提交时间<b>{time(j.submittedAt,true)}</b></span>
-      <span>{j.status==='ready'?'请在此时间前启动':'开始时间'}<b>{time(j.readyUntil||j.startedAt,true)}</b></span>
+      <span>{j.status==='paused'?'名额保留至':j.status==='ready'?'请在此时间前启动':'开始时间'}<b>{time(j.pauseUntil||j.readyUntil||j.startedAt,true)}</b></span>
       <span>运行时长<b><JobTime job={j}/>{j.exitCode!=null?' · 退出码 '+j.exitCode:''}</b></span>
     </div>
     {j.claimActivity&&<div className="instruction" data-claim-activity>
@@ -195,6 +195,7 @@ export function Details({job:j,admin,act,close}:{job:Job;admin:boolean;act:Actio
       </section>}
       <p className="muted">{releaseRule}</p>
     </div>}
+    {j.kind==='command'&&inSlot(j)&&<p className="muted">最长运行时间　{j.timeLimitMinutes?j.timeLimitMinutes+' 分钟':'0 分钟（无上限）'}</p>}
     {j.reason&&<p className="muted">{j.reason}</p>}
     <MailDelivery job={j}/>
     {readable?<><div className="log-title"><SquareTerminal size={16}/>个人日志<span>{j.showTerminal===false?'后台运行 · ':''}最近 300 行</span></div>
@@ -205,11 +206,14 @@ export function Details({job:j,admin,act,close}:{job:Job;admin:boolean;act:Actio
 }
 
 export function Confirm({op,job:j,close,run,busy}:{op:string;job:Job;close:()=>void;run:()=>void;busy:boolean}){
-  const name=op==='start'?'确认开始':op==='finish'?'释放名额':'取消任务'
-  const note=op==='start'?'请确认你已自行启动实验。未绑定进程时请主动释放名额，本次最长保留 '+(j.timeLimitMinutes||60)+' 分钟。':
+  const stopping=op==='pause-task'
+  const freezing=op==='freeze'
+  const name=freezing?'停止命令并冻结':stopping?'暂停任务':op==='start'?'确认开始':op==='finish'?'释放名额':'取消任务'
+  const note=freezing?'原命令仍在运行。冻结会立即终止命令及其子进程，未保存的进度可能丢失。任务将释放 GPU 并移到队尾冻结，保留命令和已有日志。':stopping?'将停止当前命令及其子进程，未保存的训练进度可能丢失。保留命令和日志，继续时将重新执行。每轮保留 GPU '+j.pauseMinutes+' 分钟，最后 '+j.renewWindowMinutes+' 分钟可续钟。再次暂停沿用剩余时间。':
+    op==='start'?'请确认你已自行启动实验。未绑定进程时请主动释放名额，本次最长保留 '+(j.timeLimitMinutes||60)+' 分钟。':
     op==='finish'?'释放后队列将继续派发。自行启动的程序会继续运行。':
-    j.kind==='manual'?'仅取消登记，自行启动的计算进程会继续运行。':j.status==='running'?'这会终止正在运行的实验及其子进程。':'该任务将从候排列表中移除。'
+    j.kind==='manual'?'仅取消登记，自行启动的计算进程会继续运行。':j.status==='running'||j.commandRunning?'这会终止正在运行的实验及其子进程。':'该任务将从候排列表中移除。'
   return <Modal title={name} close={close} locked={busy}><div className="confirm"><AlertTriangle size={20}/><div><b>{j.name}</b><p>{note}</p></div></div>
-    <div className="modal-actions"><button className="btn" disabled={busy} onClick={close} autoFocus>返回</button><button disabled={busy} className={'btn '+(op==='cancel'?'danger':'primary')} onClick={run}>{name}</button></div>
+    <div className="modal-actions"><button className="btn" disabled={busy} onClick={close} autoFocus>返回</button><button disabled={busy} className={'btn '+(op==='cancel'||stopping||freezing?'danger':'primary')} onClick={run}>{stopping?'停止执行并暂停':name}</button></div>
   </Modal>
 }

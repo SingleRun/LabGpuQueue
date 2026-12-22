@@ -122,6 +122,16 @@ namespace LabQueue
                 "real desktop init supplies the local demo path and isolates the Agent configuration");
             await Click("[data-nav=queue]");
             Check(!BoardField<bool>("agentVisible"),"leaving the Agent guide restores normal dashboard polling");
+            await Click("[data-nav=settings]");
+            await Fill("renewWindowMinutes","99");
+            Check(await Js("!!document.querySelector('.pause-settings [role=alert]')")=="true" &&
+                Cli("status").renewWindowMinutes==5,"invalid pause settings stay local");
+            await Fill("renewWindowMinutes","1");
+            await Fill("pauseMinutes","1");
+            await Wait("document.querySelector('.policy-save [role=status]')?.innerText.includes('已保存')");
+            await Click("[data-nav=queue]");
+            Check(Cli("status").pauseMinutes==1 && Cli("status").renewWindowMinutes==1,
+                "administrative edits persist the complete pause policy without restarting dispatch");
             await CheckFrame();
             await Click("[data-action=submit]");
             await CheckEditor("command","python train.py --epochs 10");
@@ -144,7 +154,30 @@ namespace LabQueue
             await Wait("document.body.innerText.includes('已移到队尾')");
             Check(Cli("get "+task.id).task.position==1,"move to tail keeps the same job");
             await Click(row+" [data-menu]");
-            await TextButton(".menu button","暂停排队");
+            Check(await Js("document.querySelector('.menu [data-action=pause-task]').title.includes('轮到你时才开始倒计时')")=="true",
+                "waiting hover explains that the clock starts only on the user's turn");
+            await Click(".menu [data-action=pause-task]");
+            await Wait("document.querySelector('.jobs-table .badge')?.innerText.includes('已暂停')");
+            Check(Cli("get "+task.id).task.pauseOnTurn,"desktop arms a pause without displacing the task");
+            Cli("resume");
+            await WaitFor(".reservation [data-action=extend]:enabled");
+            Cli("pause");
+            await Click(".reservation [data-action=extend]");
+            await Wait("document.querySelector('.reservation')?.innerText.includes('已续钟 1 次')");
+            Check(Cli("get "+task.id).task.remainingSeconds>60,"single click extends from original deadline");
+            await Click(row+" [data-menu]");
+            await Click(".menu [data-action=freeze]");
+            await WaitFor(row+"[data-status=held]");
+            await Click(row+" [data-menu]");
+            await Click(".menu [data-action=unfreeze]");
+            await WaitFor(row+"[data-status=queued]");
+            await Click("[data-nav=settings]");
+            await TextButton(".policy-save button","恢复默认");
+            await Wait("document.querySelector('.policy-save [role=status]')?.innerText.includes('已保存')");
+            Check(Cli("status").pauseMinutes==20 && Cli("status").renewWindowMinutes==5,"restore pause defaults from the service");
+            await Click("[data-nav=queue]");
+            await Click(row+" [data-menu]");
+            await TextButton(".menu button","冻结任务");
             await WaitFor(row+"[data-status=held]");
             Check(Cli("get "+task.id).task.status=="held","desktop hold appears in CLI");
             Cli("unhold "+task.id);
@@ -155,6 +188,25 @@ namespace LabQueue
             await Click("dialog .danger");
             await Wait("!document.querySelector('[data-job]') && !document.querySelector('dialog')");
             Check(Cli("get "+task.id).task.status=="cancelled","desktop cancellation reaches the scheduler");
+            var sleeping=Cli("submit --name debug-confirmation --no-terminal -- powershell.exe -NoProfile -NonInteractive -Command Start-Sleep -Seconds 60").task;
+            Cli("resume");
+            Cli("wait "+sleeping.id+" --turn --timeout 8");
+            Cli("pause");
+            await Click(".refresh");
+            await WaitFor("[data-status=running]");
+            await Click("[data-menu='"+sleeping.id+"']");
+            await Click(".menu [data-action=pause-task]");
+            await Wait("document.querySelector('.confirm')?.innerText.includes('未保存的训练进度可能丢失')");
+            await TextButton("dialog .modal-actions button","返回");
+            Check(Cli("get "+sleeping.id).task.status=="running","backing out of pause confirmation keeps the command alive");
+            await Click("[data-menu='"+sleeping.id+"']");
+            await Click(".menu [data-action=pause-task]");
+            await TextButton("dialog .modal-actions button","停止执行并暂停");
+            await WaitFor(".reservation [data-action=extend]:disabled");
+            Check(Cli("get "+sleeping.id).task.status=="paused","desktop waits for explicit stop before pausing a running command");
+            Cli("cancel "+sleeping.id);
+            await Click(".refresh");
+            await Wait("!document.querySelector('[data-job]')");
             string mcpId=McpSubmit();
             await WaitFor("[data-job='"+mcpId+"'][data-status=queued]");
             Check(await Js("document.querySelector('[data-action=submit]').disabled && document.body.innerText.includes('MCP sync test')")=="true",

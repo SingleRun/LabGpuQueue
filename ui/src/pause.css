@@ -1,0 +1,48 @@
+/* Reserved slots and administrator preferences use the current dashboard theme. */
+.badge.held:has(.lucide-snowflake){color:var(--blue-ink);background:var(--tint)}
+.paused,.reservation{--accent:var(--blue-ink)}
+.paused.half,.reservation.half{--accent:color-mix(in srgb,var(--amber) 78%,#d6bc22)}
+.paused.renewable,.reservation.renewable{--accent:var(--amber)}
+.paused.urgent,.reservation.urgent{--accent:var(--red)}
+.badge.paused{color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,var(--panel));font-variant-numeric:tabular-nums}
+.jobs-table:has(.badge.held .lucide-circle-pause) th:nth-child(3){width:128px}
+.jobs-table:has(.badge.paused) th:nth-child(3){width:140px}
+.menu{width:max-content;min-width:166px;max-height:calc(100vh - 16px);overflow-y:auto}
+.menu button:disabled,.detail-actions button:disabled{background:none;opacity:.48;cursor:default}
+.menu [data-action=extend]:enabled,.detail-actions [data-action=extend]:enabled{color:var(--amber)}
+.reservation{padding:18px 22px;border-color:color-mix(in srgb,var(--accent) 35%,var(--line))}
+.reserve-row,.reserve-foot,.reserve-foot>div,.policy-save,.pause-settings label,.pause-settings label>span,.policy-save span{display:flex;align-items:center;gap:10px}
+.reserve-row>div:nth-child(2){min-width:0}
+.reserve-symbol{display:grid;place-items:center;height:42px;width:42px;border-radius:13px;flex:none;background:color-mix(in srgb,var(--accent) 12%,var(--panel));color:var(--accent)}
+.reserve-row h2{font-size:15px}
+.reserve-cause{margin-top:12px;color:var(--muted);font-size:13px;line-height:1.6}
+.reserve-row p,.reserve-foot p,.pause-settings p,.pause-settings .panel-title span{font-size:12.5px;color:var(--muted)}
+.reserve-row .push{text-align:right;flex:none}
+.reserve-row strong{display:block;font-size:26px;line-height:1.15;letter-spacing:.4px;color:var(--accent)}
+.reserve-row .push span{font-size:11px;color:var(--muted)}
+.reserve-track,.policy-track{height:5px;border-radius:4px;overflow:hidden;background:var(--line);margin:14px 0 16px}
+.reserve-track>div{height:100%;background:var(--accent);border-radius:4px}
+.reserve-foot,.reserve-foot>div{flex-wrap:wrap;gap:9px}
+.reserve-foot>div{margin-left:auto}
+.reserve-foot .btn{padding:0 12px;min-height:34px}
+.reserve-foot .renew:enabled{background:var(--peach);color:var(--amber);border-color:transparent}
+.pause-settings{max-width:880px}
+.pause-settings .panel-title{border-bottom:1px solid var(--line)}
+.pause-settings .panel-title svg{color:var(--blue-ink)}
+.pause-settings label,.policy-save{padding:21px 24px;justify-content:space-between}
+.pause-settings label+label,.policy-save{border-top:1px solid var(--fine)}
+.pause-settings p{margin-top:5px}
+.pause-settings label>span{white-space:nowrap;color:var(--muted);font-size:13px}
+.pause-settings input{width:94px;text-align:center;background:var(--soft);border:1px solid var(--line);border-radius:9px;height:38px;padding:0 8px;font-size:15px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.pause-settings input:focus{outline:2px solid var(--blue)}
+.policy-preview{margin:2px 24px 22px;padding:15px 17px;background:var(--soft);border-radius:12px}
+.policy-preview>div:first-child{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+.policy-track{display:flex;justify-content:flex-end;background:var(--blue);height:7px;margin:11px 0}
+.policy-track i{height:100%;background:var(--amber)}
+.policy-preview div:first-child span:last-child{color:var(--amber)}
+.policy-save{padding-block:16px}
+.policy-save span{font-size:13px;color:var(--green)}
+.policy-save span[role=alert]{color:var(--red)}
+@media(max-height:760px){.nav-section{margin-block:14px 5px}.aside-bottom{padding-top:14px}}
+@media(max-height:630px){.app aside .nav-section{height:8px;margin:0;visibility:hidden}.app aside nav button{min-height:32px;height:32px}}
+@media(max-width:920px){.reserve-foot>div{margin-left:0}.reserve-foot .btn{padding:0 9px}.reservation{padding:15px}}

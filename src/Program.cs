@@ -17,7 +17,8 @@ namespace LabQueue
             switch(code)
             {
                 case "queued":return "排队中";
-                case "held":return "已暂停";
+                case "held":return "已冻结";
+                case "paused":return "暂停中 · 保留 GPU";
                 case "ready":return "待启动";
                 case "released":return "已释放";
                 case "running":return "运行中";
@@ -33,7 +34,10 @@ namespace LabQueue
         public static string Span(string start,string end)
         {
             if(start==null) return "—";
-            TimeSpan d=(end==null?DateTime.UtcNow:Common.Date(end))-Common.Date(start);
+            return Duration((end==null?DateTime.UtcNow:Common.Date(end))-Common.Date(start));
+        }
+        public static string Duration(TimeSpan d)
+        {
             return d.TotalDays>=1 ? (int)d.TotalDays+" 天 "+d.Hours+" 小时": d.ToString(@"hh\:mm\:ss");
         }
         public static string Time(string t) {return t==null?"—":Common.Date(t).ToLocalTime().ToString("MM-dd HH:mm");}
@@ -55,8 +59,13 @@ namespace LabQueue
   gpuq command 编号                          查看本人候排任务的工作目录、命令和版本
   gpuq edit 编号 [--revision 版本] -- 程序 参数  替换本人候排命令，保留位置和设置
   gpuq move-last 编号                        将自己的候排任务移至队尾
-  gpuq hold 编号 | unhold 编号               暂停自己的候排任务或恢复到队尾
-  gpuq run --name 名称 [选项] -- 程序 参数      提交并等待，结束后返回实验退出码
+  gpuq pause-task 编号 [--confirm-stop]       保留排位，轮到后计时。运行中的命令须确认停止
+  gpuq resume-task 编号                       超时命令仍在运行时取消时限。已停止的命令重新执行
+  gpuq extend 编号                            在允许续钟的时间内延长当前保留
+  gpuq freeze 编号 [--confirm-stop]          冻结并释放。超时命令仍在运行时须确认停止
+  gpuq unfreeze 编号                         解冻后回到队尾
+  gpuq hold 编号 | unhold 编号                 兼容旧版的冻结候排和解冻操作
+  gpuq run --name 名称 [选项] -- 程序 参数      提交并等待，异常暂停时返回退出码或 125
   gpuq get 编号                               查看任务状态
   gpuq wait 编号 [--timeout 秒] [--turn]        等待结束，--turn 等待轮到该任务
   gpuq logs 编号 [--lines 80]                  查看个人日志末尾，最多读取 128 KiB
@@ -96,10 +105,17 @@ namespace LabQueue
         static void PrintTask(TaskInfo j)
         {
             string pos=j.position.HasValue?" #"+j.position:"";
+            if(j.pauseOnTurn)pos+="  已暂停，轮到时保留 "+j.pauseMinutes+" 分钟";
+            if(j.status=="paused")pos+="  剩余 "+j.remainingSeconds+" 秒，最后 "+j.renewWindowMinutes+
+                " 分钟可续钟，每次增加 "+j.pauseMinutes+" 分钟"+(j.canExtend?"（可续钟）":"");
             if(j.Manual) pos+="  自行启动"+(j.pid.HasValue?"  PID "+j.pid:"");
             if(j.status=="ready") pos+="  请于 "+Labels.Time(j.readyUntil)+" 前认领或确认开始";
-            Console.WriteLine("{0}  {1}{2}  {3}  {4}  {5}",j.id,Labels.State(j.status),pos,j.user,j.name,
-                j.reason??(j.startedAt==null?"":Labels.Span(j.startedAt,j.endedAt)));
+            var duration=TimeSpan.FromMilliseconds(j.previousRunMs);
+            if(j.runSince!=null)duration+=DateTime.UtcNow-Common.Date(j.runSince);
+            // Pre-1.6 history has no segmented runtime.
+            string runtime=duration>TimeSpan.Zero?Labels.Duration(duration):
+                j.endedAt!=null && j.startedAt!=null?Labels.Span(j.startedAt,j.endedAt):"";
+            Console.WriteLine("{0}  {1}{2}  {3}  {4}  {5}",j.id,Labels.State(j.status),pos,j.user,j.name,j.reason??runtime);
             var a=j.claimActivity;
             if(a!=null)Console.WriteLine(!a.available?"  等待完整的进程计数器":
                 a.observedSeconds<60?"  空闲检测采样 "+a.observedSeconds+"/60 秒":
@@ -185,6 +201,11 @@ namespace LabQueue
                 if(!r.ok) return Print(r);
                 offline=-1;
                 if(turn && r.task.InSlot) return Print(r);
+                if(r.task.NeedsAttention)
+                {
+                    Print(r);
+                    return r.task.exitCode.GetValueOrDefault()!=0?r.task.exitCode.Value:125;
+                }
                 if(!r.task.Active)
                 {
                     Print(r);
@@ -312,6 +333,8 @@ namespace LabQueue
                         return Print(new Reply{user=update.user,mode=update.mode,block=update.block,update=update.update});
                     case "get":case "wait":case "logs":case "cancel":
                     case "start":case "finish":case "move-last":case "hold":case "unhold":
+                    case "pause-task":case "resume-task":case "extend":case "freeze":case "unfreeze":
+                        bool confirmStop=(op=="pause-task" || op=="freeze") && a.Remove("--confirm-stop");
                         bool turn=op=="wait" && a.Remove("--turn");
                         int timeout=op=="wait"?Number(a,"--timeout",0,31536000):0;
                         int lines=op=="logs"?Number(a,"--lines",80,5000):0;
@@ -323,7 +346,7 @@ namespace LabQueue
                             if(!File.Exists(Common.LogPath(a[0]))) throw new Problem("no_log","尚无本账号的日志。");
                             return Print(new Reply {log=Common.Tail(a[0],lines)});
                         }
-                        return Print(Wire.Query(op,a[0]));
+                        return Print(Wire.Call(new Request{op=op,id=a[0],confirmStop=confirmStop}));
                     case "probe":
                         int duration=Number(a,"--seconds",60,1800);
                         int threshold=Number(a,"--threshold",10,100);

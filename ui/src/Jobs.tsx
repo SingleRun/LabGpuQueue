@@ -1,6 +1,7 @@
-import {useEffect,useRef,useState,type ReactNode} from 'react'
-import {Activity,ArrowDownToLine,Bot, Check,ChevronLeft,ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock3, Copy, Ellipsis, FileText, History, Inbox, Link2, ListOrdered, Monitor, Pause, Pencil, Play, Search, SquareTerminal, Trash2, X} from 'lucide-react'
-import {active,bindable,editableCommand,elapsed,inSlot,keyOf,modeLabel,processes,processKind,shortName,statusName,time,waiting,type Job,type ProcessInfo,type Snapshot} from './model'
+import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react'
+import {Activity,ArrowDownToLine,Bot, Check,ChevronLeft,ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock3, Copy, Ellipsis, FileText, History, Inbox, Link2, ListOrdered, Monitor, Pause, Pencil, Play, Snowflake, Search, SquareTerminal, Trash2, X} from 'lucide-react'
+import {Extend,PauseBadge} from './Pause'
+import {active,bindable,duration,editableCommand,elapsed,inSlot,keyOf,modeLabel,pauseHint,resumeHint,processes,processKind,shortName,statusName,time,waiting,type Job,type ProcessInfo,type Snapshot} from './model'
 
 export type Action=(op:string,job:Job)=>void
 export function Avatar({user}:{user:string}){
@@ -9,7 +10,9 @@ export function Avatar({user}:{user:string}){
   return <span className={'avatar v'+hash%6} title={user}>{Array.from(name)[0]?.toUpperCase()}</span>
 }
 export function Status({job:j}:{job:Job}){
-  const Icon=j.status==='running'?Activity:j.status==='ready'?Play:j.status==='held'?CirclePause:
+  if(j.status==='paused')return <PauseBadge job={j}/>
+  if(j.status==='queued'&&j.pauseOnTurn)return <span className="badge held" title="已暂停自动执行，轮到时开始保留 GPU 名额"><CirclePause/>已暂停 #{j.position}</span>
+  const Icon=j.status==='running'?Activity:j.status==='ready'?Play:j.status==='held'?Snowflake:
       j.status==='queued'?Clock3:j.status==='succeeded'||j.status==='released'?CircleCheck:
       j.status==='cancelled'?CircleX:CircleAlert
   return <span className={'badge '+j.status}><Icon/>{j.status==='queued'?'排队 #'+j.position:statusName[j.status]||j.status}</span>
@@ -19,13 +22,19 @@ export function Empty({title,children,history=false}:{title:string;children?:Rea
   return <div className="empty"><span><Icon size={27}/></span><b>{title}</b>{children}</div>
 }
 export function Actions({job:j,admin,act}:{job:Job;admin:boolean;act:Action}){
-  const manualSlot=j.mine&&j.kind==='manual'&&inSlot(j)
+  const reserved=j.status==='paused'
+  const manualSlot=j.mine&&j.kind==='manual'&&inSlot(j)&&!reserved
+  const canPause=j.mine&&(j.status==='queued'||j.status==='running'||j.status==='ready')&&!j.pauseOnTurn&&!!j.pauseMinutes
   return <>
     <button onClick={()=>act('details',j)}><FileText/>{j.mine&&j.kind==='command'?'个人日志':'实验详情'}</button>
     <button onClick={()=>act('copy',j)}><Copy/>复制编号</button>
     {editableCommand(j)&&<button data-action="edit-command" onClick={()=>act('edit-command',j)}><Pencil/>修改命令</button>}
-    {j.mine && j.status==='queued' && <button onClick={()=>act('move-last',j)}><ArrowDownToLine/>移到队尾</button>}
-    {j.mine && waiting(j) && (j.status==='held'?<button onClick={()=>act('unhold',j)}><Play/>恢复排队</button>:<button onClick={()=>act('hold',j)}><Pause/>暂停排队</button>)}
+    {canPause&&<button data-action="pause-task" title={pauseHint(j)} onClick={()=>act('pause-task',j)}><Pause/>暂停任务</button>}
+    {j.mine&&(reserved||j.pauseOnTurn)&&<button data-action="resume-task" title={resumeHint(j)} onClick={()=>act('resume-task',j)}><Play/>继续任务</button>}
+    {j.mine&&reserved&&<Extend job={j} act={act}/>}
+    {j.mine&&j.status==='queued'&&<button onClick={()=>act('move-last',j)}><ArrowDownToLine/>移到队尾</button>}
+    {j.mine&&(j.status==='queued'||reserved)&&<button data-action="freeze" title={j.commandRunning?'确认后停止原命令和子进程，保留命令并释放名额。':'保留实验设置，释放名额并退出调度。解冻后重新加入队尾。'} onClick={()=>act('freeze',j)}><Snowflake/>{reserved?'冻结并释放':'冻结任务'}</button>}
+    {j.mine&&j.status==='held'&&<button data-action="unfreeze" title="重新加入当前队尾，轮到后正常启动。" onClick={()=>act('unfreeze',j)}><Play/>解冻任务</button>}
     {bindable(j)&& <button onClick={()=>act('adopt',j)}><Link2/>认领进程</button>}
     {manualSlot&&j.status==='ready'&&<button onClick={()=>act('start',j)}><Play/>确认开始</button>}
     {manualSlot&&<button onClick={()=>act('finish',j)}><Check/>释放名额</button>}
@@ -36,11 +45,15 @@ export function Actions({job:j,admin,act}:{job:Job;admin:boolean;act:Action}){
 export function JobTime({job:j}:{job:Job}){
   const [now,setNow]=useState(Date.now)
   useEffect(()=>{
-    if(j.status!=='running')return
+    if(j.status!=='running'&&!j.commandRunning)return
     const id=setInterval(()=>{if(!document.hidden)setNow(Date.now())},1000)
     return ()=>clearInterval(id)
-  },[j.status])
-  return <>{j.status==='ready'?'—':elapsed(j.startedAt,j.endedAt,now)}</>
+  },[j.status,j.commandRunning])
+  if(j.previousRunMs||j.runSince){
+    const total=(j.previousRunMs||0)+(j.runSince?Math.max(0,now-Date.parse(j.runSince)):0)
+    return <>{duration(total)}</>
+  }
+  return <>{active(j)&&j.status!=='running'?'—':elapsed(j.startedAt,j.endedAt,now)}</>
 }
 export function Jobs({state:s,history=false,act,openGuide}:{state:Snapshot;history?:boolean;act:Action;openGuide:()=>void}){
   const [index,setIndex]=useState(0)
@@ -53,6 +66,14 @@ export function Jobs({state:s,history=false,act,openGuide}:{state:Snapshot;histo
   const shown=history?rows.slice(current*size,(current+1)*size):rows
   const box=useRef<HTMLDivElement>(null)
   const selected=shown.find(j=>j.id===menu?.id)
+  useLayoutEffect(()=>{
+    const el=box.current
+    if(!el||!menu)return
+    const height=el.offsetHeight
+    const y=menu.y+height+8<=innerHeight?menu.y:menu.y-height-40
+    el.style.left=Math.max(8,Math.min(innerWidth-el.offsetWidth-8,menu.x-el.offsetWidth))+'px'
+    el.style.top=Math.max(8,Math.min(innerHeight-height-8,y))+'px'
+  },[menu,selected?.status,selected?.pauseOnTurn,selected?.commandRunning])
   useEffect(()=>{
     if(!menu)return
     if(!selected){open(null);return}
@@ -85,18 +106,17 @@ export function Jobs({state:s,history=false,act,openGuide}:{state:Snapshot;histo
         <td><span className="owner" title={j.user}><Avatar user={j.user}/><span className="truncate">{shortName(j.user)}</span>{j.mine&&<small>我</small>}</span></td>
         <td><Status job={j}/></td><td className="kind">{modeLabel(j)}</td>
         <td className="submitted numeric" title={time(j.submittedAt,true)}>{time(j.submittedAt)}</td>
-        <td className={'numeric '+(j.status==='running'?'live-time':'')}><JobTime job={j}/></td>
+        <td className={'numeric '+(j.status==='running'||j.commandRunning?'live-time':'')}><JobTime job={j}/></td>
         <td><button className="icon tiny" data-menu={j.id} aria-label={j.name+' 的操作'} aria-expanded={menu?.id===j.id} onClick={e=>{
           e.stopPropagation()
           const r=e.currentTarget.getBoundingClientRect()
-          open({id:j.id,x:r.right-158,y:r.bottom+5})
+          open({id:j.id,x:r.right,y:r.bottom+5})
         }}><Ellipsis size={19}/></button></td>
       </tr>
     })}</tbody></table>:<Empty title={filter?'没有匹配的实验':mine?'暂无我的实验':history?'还没有历史记录':'当前队列为空'} history={history}>
       <p>{filter?'试试其他名称、用户或编号。':history?'已结束的任务会保留在这里。':'点击右上角的「提交实验」开始排队。'}</p>
     </Empty>}
-    {menu&&selected&&<div className="menu" role="group" aria-label="任务操作" ref={box}
-      style={{left:Math.max(menu.x,8),top:menu.y+238>innerHeight?undefined:menu.y,bottom:menu.y+238>innerHeight?innerHeight-menu.y+42:undefined}}>
+    {menu&&selected&&<div className="menu" role="group" aria-label="任务操作" ref={box}>
       <Actions job={selected} admin={s.admin} act={(a,j)=>{open(null);act(a,j)}}/></div>}
     <div className="table-note">{history?<History/>:<ListOrdered/>}{history?'保留最近 150 条结束记录。点击实验名称查看详情。':'每个账号最多候排 1 个实验。点击行末的更多操作可调整排队顺序。'}</div>
   </section>

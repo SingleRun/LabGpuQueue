@@ -4,6 +4,9 @@ export type MailView={
   test?:string|null;challenge?:string|null;expires?:string|null;feedback?:string|null;demoCode?:string|null;warning?:string|null
 }
 export type Job = {
+  pauseOnTurn:boolean; pauseUntil:string|null; pauseExpired:boolean; attempt:number
+  pauseMinutes:number; renewWindowMinutes:number; extensionCount:number; previousRunMs:number; runSince:string|null
+  commandRunning?:boolean; pauseCause?:'failed'|'timed_out'|'interrupted'|null
   showTerminal?:boolean|null
   claimActivity?:{available:boolean; observedSeconds:number; cpuPercent:number|null; gpuPercent:number|null; ioKBps:number|null}|null
   notify?:MailSelection|null;readyDelivery?:string|null;finishDelivery?:string|null
@@ -41,22 +44,23 @@ export type Snapshot = {
   update?:UpdateView|null;
   mode:'service'|'demo'|'readonly'; user:string; admin:boolean; paused:boolean;
   tasks:Job[]; gpu:Gpu|null; block:string|null; candidates:ProcessInfo[]|null; monitorCandidates?:ProcessInfo[]|null; usage:Report|null;
+  pauseMinutes:number;renewWindowMinutes:number;defaultPauseMinutes:number;defaultRenewWindowMinutes:number
   manualGraceMinutes:number; maxMinutes:number;mail?:MailView|null
 }
 export type Init = {type:'init'; usageFirst:boolean; machine:string; cwd:string; user:string; demo:boolean; mcpPath?:string|null; installed?:boolean;version?:string;draft?:string}
 export type Response = {ok:boolean; cwd?:string; commandLine?:string; revision?:number; message?:string; code?:string; task?:Job; log?:string; mail?:MailView;update?:UpdateView}
 export type Meter = {type:'meter';uuid:string;at:string;load:number}
-export type Packet = Init|Meter|{type:'openUsage'}|{type:'prepareUpdate'}|{type:'window';maximized:boolean;nativeDrag:boolean}|{type:'heartbeat'}|{type:'snapshot';data:Snapshot & Response;year?:number;history?:boolean;backfill?:TrendPoint[]|null}|{type:'reply';seq:number;data:Response}
-export type Page = 'queue'|'history'|'outside'|'usage'|'monitor'|'performance'|'updates'|'agent'
+export type Packet = Init|Meter|{type:'pause-alert';message:string}|{type:'openUsage'}|{type:'prepareUpdate'}|{type:'window';maximized:boolean;nativeDrag:boolean}|{type:'heartbeat'}|{type:'snapshot';data:Snapshot & Response;year?:number;history?:boolean;backfill?:TrendPoint[]|null}|{type:'reply';seq:number;data:Response}
+export type Page = 'queue'|'history'|'outside'|'usage'|'monitor'|'performance'|'updates'|'agent'|'settings'
 export const waiting=(j:Job)=>j.status==='queued'||j.status==='held'
-export const inSlot=(j:Job)=>j.status==='running'||j.status==='ready'
+export const inSlot=(j:Job)=>j.status==='running'||j.status==='ready'||j.status==='paused'
 export const active=(j:Job)=>waiting(j)||inSlot(j)
-export const editableCommand=(j:Job)=>j.mine&&j.kind==='command'&&waiting(j)
-export const bindable=(j:Job)=>j.mine && j.kind==='manual' && !j.pid && (inSlot(j)||j.status==='queued')
+export const editableCommand=(j:Job)=>j.mine&&j.kind==='command'&&!j.commandRunning&&(waiting(j)||j.status==='paused')
+export const bindable=(j:Job)=>j.mine && j.kind==='manual' && !j.pid && !j.pauseOnTurn && j.status!=='paused' && (inSlot(j)||j.status==='queued')
 export const modeLabel=(j:Job)=>j.kind!=='manual'?'命令执行':j.pid?(waiting(j)?'等待认领':'已认领'):'自行启动'
 export const shortName=(s:string)=>s?.split('\\').pop()||'未知'
 export const statusName:Record<string,string>={
-  ready:'待启动',running:'运行中',queued:'排队中',held:'已暂停',succeeded:'已完成',cancelled:'已取消',
+  ready:'待启动',running:'运行中',queued:'排队中',held:'已冻结',paused:'暂停中',succeeded:'已完成',cancelled:'已取消',
   timed_out:'已超时',released:'已释放',failed:'失败',interrupted:'已中断'
 }
 export const keyOf=(p:ProcessInfo)=>p.pid+'@'+(p.instance||'')
@@ -67,6 +71,35 @@ export function processes(s:Snapshot) {
   return Array.from(rows.values())
 }
 export const two=(n:number)=>String(n).padStart(2,'0')
+export function countdown(seconds:number){
+  const parts=[Math.floor(seconds/60)%60,seconds%60]
+  if(seconds>=3600)parts.unshift(Math.floor(seconds/3600))
+  return parts.map(two).join(':')
+}
+export function pauseClock(job:Job,now:number){
+  const seconds=job.pauseUntil?Math.max(0,Math.ceil((Date.parse(job.pauseUntil)-now)/1000)):0
+  const ready=seconds>0&&seconds<=job.renewWindowMinutes*60
+  const tone=seconds<=60?'urgent':ready?'renewable':seconds<=job.pauseMinutes*30?'half':'normal'
+  return {seconds,ready,tone,clock:countdown(seconds)}
+}
+export function resumeHint(j:Job){
+  if(j.status==='queued')return '保留排位，轮到时正常启动。'
+  if(j.commandRunning)return '将最长运行时间设为 0（无上限），原命令和子进程继续运行。'
+  return j.kind==='command'?'立即重新执行已保存的实验命令。':'恢复手动计时，原进程仍在时重新检测空闲。'
+}
+export function pauseTitle(j:Job){
+  if(j.commandRunning)return '已超时，原命令仍在运行'
+  if(j.pauseCause==='failed')return '实验失败'+(j.exitCode!=null?' · 退出码 '+j.exitCode:'')
+  if(j.pauseCause==='interrupted')return '实验中断，已保留 GPU 名额'
+  if(j.pauseCause==='timed_out')return '已超时，已保留 GPU 名额'
+  return '已为你保留 GPU 名额'
+}
+export function pauseHint(j:Job){
+  const start=j.status==='queued'?'保留排位，轮到你时才开始倒计时，暂不启动实验。':
+    j.kind==='command'?'确认后停止本次执行及子进程。未保存的进度可能丢失，继续时重新执行命令。':
+    '立即保留 GPU 名额，暂停空闲检测。请自行控制外部程序。'
+  return start+'每轮可保留 '+j.pauseMinutes+' 分钟，最后 '+j.renewWindowMinutes+' 分钟可反复续钟。同一轮再次暂停沿用剩余时间。超时释放名额，任务移至队尾冻结，解冻后重新排队。'
+}
 export function time(date:string|null,full=false) {
   if(!date)return '—'
   const d=new Date(date)
@@ -74,7 +107,10 @@ export function time(date:string|null,full=false) {
 }
 export function elapsed(start:string|null,end:string|null,now:number) {
   if(!start)return '—'
-  const sec=Math.max(0,Math.floor(((end?Date.parse(end):now)-Date.parse(start))/1000))
+  return duration((end?Date.parse(end):now)-Date.parse(start))
+}
+export function duration(ms:number) {
+  const sec=Math.max(0,Math.floor(ms/1000))
   return [Math.floor(sec/3600),Math.floor(sec/60)%60,sec%60].map(two).join(':')
 }
 // Display scale for the lab RTX 4090. Power can reach amber, only heat can reach red.

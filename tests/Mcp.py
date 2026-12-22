@@ -94,6 +94,26 @@ class Session:
         return data
 
 
+if len(sys.argv) == 3:
+    # Called with a real, over-limit command in the isolated clock test.
+    jid = sys.argv[2]
+    with Session() as c:
+        c.init("2025-11-25")
+        waiting = c.tool("gpu_wait", id=jid, until="finished", seconds=4)
+        live = waiting["task"]
+        check(waiting["needsAttention"] and not waiting["finished"] and not waiting["waitTimedOut"] and
+              live["commandRunning"] and live["pauseCause"] == "timed_out", "live timeout requires attention")
+        c.tool("gpu_manage", "confirm_stop", id=jid, action="freeze")
+        c.tool("gpu_command", "invalid_state", id=jid)
+        c.tool("gpu_edit_command", "invalid_state", id=jid, revision=0, command=["whoami.exe"])
+        c.tool("gpu_manage", "invalid_state", id=jid, action="resume-task", expectedCommandRunning=False)
+        resumed = c.tool("gpu_manage", id=jid, action="resume-task", expectedCommandRunning=True)["task"]
+        check(resumed["status"] == "running" and resumed["timeLimitMinutes"] == 0 and
+              not resumed["pauseUntil"] and not resumed["pauseCause"] and resumed["commandRunning"] and
+              all(live[key] == resumed[key] for key in ("id", "pid", "terminalPid", "attempt")),
+              "continue removes the runtime limit without relaunching the worker or terminal")
+    raise SystemExit(0)
+
 with Session() as c:
     c.write(b"{")
     check(c.read()["error"]["code"] == -32700, "invalid JSON is isolated to one line")
@@ -161,6 +181,12 @@ with Session() as c:
     check(job["mine"] and cli("get", jid)["task"]["name"] == "交互实验 · 甲", "UTF-8 submission is visible to the CLI")
     c.tool("gpu_command", "invalid_state", id=jid)
     c.tool("gpu_edit_command", "invalid_state", id=jid, revision=0, command=["whoami"])
+    check(status["pauseMinutes"] == 20 and status["renewWindowMinutes"] == 5, "MCP exposes the shared timer policy")
+    armed = c.tool("gpu_manage", id=jid, action="pause-task")["task"]
+    check(armed["pauseOnTurn"] and not armed["pauseUntil"] and armed["position"] == 1,
+          "pause before dispatch has no deadline and keeps the position")
+    c.tool("gpu_manage", "invalid", id=jid, action="extend", confirmStop=True)
+    c.tool("gpu_manage", id=jid, action="resume-task")
     c.tool("gpu_manage", id=jid, action="move-last")
     c.tool("gpu_manage", id=jid, action="hold")
     dupe = c.tool("gpu_submit", "already_queued", name="duplicate", kind="manual")
@@ -176,6 +202,14 @@ with Session() as c:
     cli("resume")
     ready = c.tool("gpu_wait", id=jid, until="turn", seconds=8)
     check(not ready["waitTimedOut"] and ready["task"]["status"] == "ready", "manual reservation reaches ready")
+    reserved = c.tool("gpu_manage", id=jid, action="pause-task")["task"]
+    check(reserved["hasGpuControl"] and reserved["status"] == "paused" and reserved["remainingSeconds"] > 1100 and
+          not c.tool("gpu_wait", id=jid, until="turn", seconds=1)["finished"], "paused slot is a turn but not a finished run")
+    c.tool("gpu_manage", "too_early", id=jid, action="extend")
+    c.tool("gpu_manage", id=jid, action="freeze")
+    check(c.tool("gpu_get", id=jid)["task"]["status"] == "held", "freeze releases the manual slot")
+    c.tool("gpu_manage", id=jid, action="unfreeze")
+    c.tool("gpu_wait", id=jid, until="turn", seconds=8)
     c.tool("gpu_manage", id=jid, action="start")
     time.sleep(0.2)
     c.tool("gpu_manage", id=jid, action="finish")
@@ -222,15 +256,36 @@ with Session() as c:
         time.sleep(.1)
     check(receipt["readyDelivery"] == receipt["finishDelivery"] == "simulated",
           "background worker sends both notifications after the submitting agent disconnects")
+    active = c.tool("gpu_submit", name="MCP 暂停确认", kind="command", cwd=str(work),
+                    command=cmd[:2]+["tree"], showTerminal=False)["task"]["id"]
+    c.tool("gpu_wait", id=active, until="turn", seconds=8)
+    c.tool("gpu_manage", "confirm_stop", id=active, action="pause-task")
+    check(c.tool("gpu_get", id=active)["task"]["status"] == "running",
+          "MCP refuses to stop a running command without confirmation")
+    stopped = c.tool("gpu_manage", id=active, action="pause-task", confirmStop=True)["task"]
+    check(stopped["status"] == "paused" and stopped["canEditCommand"] and
+          c.tool("gpu_command", id=active)["command"][-1] == "tree", "MCP confirmed pause retains original command")
+    c.tool("gpu_edit_command", id=active, revision=0, command=cmd)
+    c.tool("gpu_manage", id=active, action="resume-task")
+    resumed = c.tool("gpu_wait", id=active, until="finished", seconds=12)["task"]
+    check(resumed["status"] == "succeeded" and resumed["attempt"] == 2, "MCP resumes with the saved replacement command")
     for show in (False, True):
         job = c.tool("gpu_submit", name="窗口选择", kind="command", cwd=str(work),
                      command=cmd[:2]+["fail"], showTerminal=show)["task"]
-        done = c.tool("gpu_wait", id=job["id"], until="finished", seconds=12)["task"]
-        history = c.tool("gpu_status", recent=1)["tasks"][0]
-        check(history["id"] == done["id"] and history["showTerminal"] is show and
-              bool(done.get("terminalPid")) == show and done["exitCode"] == 7 and
-              "BACKGROUND_FAILURE_错误" in c.tool("gpu_logs", id=history["id"])["log"],
-              f"MCP showTerminal={show} controls viewer and retains failure stderr in history")
+        result = c.tool("gpu_wait", id=job["id"], until="finished", seconds=12)
+        done = result["task"]
+        check(not result["finished"] and not result["waitTimedOut"] and result["needsAttention"] and
+              done["status"] == "paused" and done["pauseCause"] == "failed" and done["exitCode"] == 7 and
+              done["showTerminal"] is show and done["canEditCommand"] and not done["commandRunning"] and
+              "BACKGROUND_FAILURE_错误" in c.tool("gpu_logs", id=done["id"])["log"],
+              f"MCP showTerminal={show} reports failure without waiting out the reservation, retains stderr")
+        c.tool("gpu_manage", "invalid_state", id=done["id"], action="resume-task", expectedCommandRunning=True)
+        c.tool("gpu_edit_command", id=done["id"], revision=0, command=cmd)
+        c.tool("gpu_manage", id=done["id"], action="resume-task", expectedCommandRunning=False)
+        retry = c.tool("gpu_wait", id=done["id"], until="finished", seconds=12)
+        check(retry["finished"] and not retry["needsAttention"] and retry["task"]["exitCode"] == 0 and
+              retry["task"]["attempt"] == 2 and "BACKGROUND_FAILURE_错误" in c.tool("gpu_logs", id=done["id"])["log"],
+              "MCP retry preserves the first attempt's log and records final success")
     cli("pause")
     jid = c.tool("gpu_submit", name="待取消", kind="manual")["task"]["id"]
     cancelled = c.tool("gpu_cancel", id=jid, confirm=True)

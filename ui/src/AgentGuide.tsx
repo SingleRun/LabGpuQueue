@@ -70,7 +70,7 @@ export function AgentGuide({mode,path,user,notify}:GuideProps){
         <span data-guide="example" aria-live="polite">{examples[index].text}</span>
         <button className="btn" data-copy="example" onClick={()=>copy(examples[index].text,'示例提示词')}><Copy/>复制示例</button>
       </div>
-      {mode!=='readonly'&&<p>每个账号最多候排 1 个实验，暂停排队仍占名额。退出 Agent 后，已提交的任务仍会继续排队或运行。</p>}
+      {mode!=='readonly'&&<p>每个账号最多候排 1 个实验，冻结后保留候排名额。退出 Agent 后，排队和暂停倒计时仍会继续。</p>}
       <details className="agent-tools">
         <summary><Wrench size={16}/>MCP 工具速查 <span className="count">{list.length}</span><ChevronDown className="push"/></summary>
         <dl>{list.map(([name,desc])=><div key={name}><dt>{name}</dt><dd>{desc}</dd></div>)}</dl>

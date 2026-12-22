@@ -26,6 +26,12 @@ namespace LabQueue
         public string id, name, user, status, submittedAt, startedAt, endedAt, reason;
         public string kind="command", readyUntil, program;
         public int? terminalPid;
+        public bool pauseOnTurn,hasGpuControl,canExtend,canEditCommand,pauseExpired;
+        public string pauseUntil,runSince,pauseCause;
+        public bool commandRunning;
+        [ScriptIgnore] public bool NeedsAttention {get{return status=="held" || (status=="paused" && pauseCause!=null);}}
+        public int pauseMinutes,renewWindowMinutes,remainingSeconds,extensionCount,attempt;
+        public long previousRunMs;
         public bool? showTerminal;
         public ClaimActivity claimActivity;
         public MailSelection notify;
@@ -34,7 +40,7 @@ namespace LabQueue
         public int? position, exitCode, pid, timeLimitMinutes;
         [ScriptIgnore] public bool Active { get { return Waiting || InSlot; } }
         [ScriptIgnore] public bool Waiting {get {return status=="queued" || status=="held";}}
-        [ScriptIgnore] public bool InSlot {get {return status=="running" || status=="ready";}}
+        [ScriptIgnore] public bool InSlot {get {return status=="running" || status=="ready" || status=="paused";}}
         [ScriptIgnore] public bool Manual {get {return kind=="manual";}}
     }
     public sealed class Outside
@@ -59,6 +65,7 @@ namespace LabQueue
         public string performanceState;
         public bool? powerLimited, thermalLimited;
         public int windowSeconds, thresholdPercent, observing;
+        internal const string MissingCounters="部分计算进程缺少计数器，暂不判断。";
         public string counterWarning;
         public List<Outside> unmeasured = new List<Outside>();
         public List<Outside> outside = new List<Outside>();
@@ -66,13 +73,27 @@ namespace LabQueue
         // credit idle desktop redraws to the heatmap or to another PID's alert.
         internal readonly List<Outside> graphics=new List<Outside>();
         internal readonly List<Outside> monitoring=new List<Outside>();
+
+        // Keep sampling during debugging. Once the reservation ends, a sustained
+        // process is visible again immediately, without waiting for a new window.
+        internal Card DuringReservation(string sid)
+        {
+            var view=(Card)MemberwiseClone();
+            view.outside=outside.FindAll(p=>p.ownerSid!=sid);
+            view.unmeasured=unmeasured.FindAll(p=>p.ownerSid!=sid);
+            view.observing=monitoring.FindAll(p=>p.ownerSid!=sid && p.candidateReason=="warming_up").Count;
+            if(unmeasured.Count!=0 && view.unmeasured.Count==0 && counterWarning==MissingCounters)
+                view.counterWarning=null;
+            return view;
+        }
     }
     public sealed class Reply
     {
         public bool ok = true;
         public string code, message, user, mode, block, payload, gpuUuid;
         public bool admin, paused;
-        public int maxMinutes, manualGraceMinutes;
+        public int maxMinutes, manualGraceMinutes, pauseMinutes, renewWindowMinutes;
+        public int defaultPauseMinutes, defaultRenewWindowMinutes;
         public List<Outside> candidates,monitorCandidates;
         public TrendPoint[] trend;
         public TaskInfo task;
@@ -91,7 +112,11 @@ namespace LabQueue
     public sealed class Request
     {
         public string op, id, name, payload, kind, instance;
-        public int minutes, pid, year;
+        public int minutes, pid, year, pauseMinutes, renewWindowMinutes, previousPauseMinutes, previousRenewWindowMinutes;
+        public bool confirmStop;
+        public bool? expectedCommandRunning;
+        public string expectedPauseUntil;
+        public int? expectedAttempt;
         public int? revision;
         public bool showTerminal=true;
         public bool includeUsage,activeOnly,calendarView,includeTrend;
