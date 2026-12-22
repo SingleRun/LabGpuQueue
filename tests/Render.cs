@@ -53,6 +53,13 @@ namespace LabQueue
             var handler=(EventHandler<CoreWebView2WebMessageReceivedEventArgs>)Delegate.CreateDelegate(
                 typeof(EventHandler<CoreWebView2WebMessageReceivedEventArgs>),form,receive);
             Core.WebMessageReceived-=handler;
+            EventHandler<CoreWebView2WebMessageReceivedEventArgs> historyPreview=(sender,args)=>{
+                var packet=json.Deserialize<DesktopAction>(args.WebMessageAsJson);
+                if(packet.op=="command-history")Core.PostWebMessageAsJson(json.Serialize(new {
+                    type="reply",seq=packet.seq,data=new {ok=true,commandHistory=new[]{
+                        @"D:\Anaconda3\python.exe train.py --epochs 20","python train.py --epochs 10","python evaluate.py"}}}));
+            };
+            Core.WebMessageReceived+=historyPreview;
             const string launcher=@"C:\Program Files\LabGpuQueue\gpuq.exe";
             Core.PostWebMessageAsJson(json.Serialize(new {type="init",usageFirst=false,cwd=@"D:\Experiments\vision",machine="GPU-LAB-01",user="chen",demo=false,mcpPath=launcher}));
             var r=new Reply{mode="service",pauseMinutes=20,renewWindowMinutes=5,defaultPauseMinutes=20,defaultRenewWindowMinutes=5,user="LAB\\chen",admin=true,tasks=new List<TaskInfo>(),
@@ -180,8 +187,11 @@ namespace LabQueue
             await Click(".modal-head button");
             await Click("[data-action=submit]");
             await Fill("name","图像分类 · 第一轮消融");
-            await Fill("command",@"D:\Anaconda3\python.exe train.py --epochs 20");
+            await Fill("command","python train.py --epochs 40");
             await Click("[name=notify-finish]");
+            await Click("[aria-label=上一条命令]");
+            await Wait("document.querySelector('.command-history').innerText.includes('1 / 3')");
+            await Save("command-history");
             await Save("submit");
             Check(await Js("document.querySelector('dialog').scrollWidth<=document.querySelector('dialog').clientWidth && !document.querySelector('[name=notify-cancelled]').checked")=="true",
                 "mail checklist fits the submit dialog");
@@ -499,6 +509,7 @@ namespace LabQueue
                     "hidden tray handoff preserves the current command without email credentials");
             }finally{
                 Core.WebMessageReceived-=capture;
+                Core.WebMessageReceived-=historyPreview;
                 tray.ContextMenuStrip.Items[0].PerformClick();
             }
             await WaitVisible(true);

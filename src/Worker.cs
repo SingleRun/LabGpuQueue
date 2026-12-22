@@ -45,7 +45,7 @@ namespace LabQueue
                    n.StartsWith("CONDA_") || n.StartsWith("CUDA_PATH") || n=="CUDA_HOME" ||
                    n=="OMP_NUM_THREADS" || n=="MKL_NUM_THREADS";
         }
-        public static Reply Submit(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify=null,bool showTerminal=true)
+        public static Reply Submit(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify=null,bool showTerminal=true,string originalLine=null)
         {
             if(cmd==null || cmd.Length==0) throw new Problem("invalid","请在 -- 后填写实验命令。");
             if(String.IsNullOrWhiteSpace(name) || name.Trim().Length>80) throw new Problem("invalid","任务名应为 1 至 80 字。");
@@ -66,7 +66,8 @@ namespace LabQueue
             }
             var spec=new Spec {file=file,cwd=cwd,args=cmd.Skip(1).ToArray(),env=env};
             CheckLength(spec);
-            return Wire.Call(new Request {op="submit",name=name.Trim(),payload=Common.Seal(spec),showTerminal=showTerminal,minutes=minutes,notify=notify});
+            var reply=Wire.Call(new Request {op="submit",name=name.Trim(),payload=Common.Seal(spec),showTerminal=showTerminal,minutes=minutes,notify=notify});
+            return Remember(reply,cmd,originalLine);
         }
         static void CheckLength(Spec spec)
         {
@@ -77,9 +78,20 @@ namespace LabQueue
         {
             return arg.Length==0 || arg.Any(Char.IsWhiteSpace) || arg.Contains("\"")?Native.Quote(arg):arg;
         }
+        static Reply Remember(Reply reply,string[] command,string originalLine)
+        {
+            if(reply.ok)
+            {
+                // The scheduler has already accepted the request. A local storage
+                // error must never cause the caller to resubmit the experiment.
+                try {CommandHistory.Local.Remember(originalLine??String.Join(" ",command.Select(DisplayArg)));}
+                catch(Exception){reply.message=(reply.message??"命令已保存。")+"本机命令历史写入失败。";}
+            }
+            return reply;
+        }
         // The service only handles ciphertext. Keep the original working directory and
         // environment, even when the editor is a different client from the submitter.
-        public static Reply Command(string id,string[] replacement=null,int? revision=null)
+        public static Reply Command(string id,string[] replacement=null,int? revision=null,string originalLine=null)
         {
             if(!Common.ValidId(id))throw new Problem("bad_id","请指定有效任务编号。");
             if(replacement!=null && (replacement.Length==0 || replacement.Any(s=>s==null || s.IndexOf('\0')>=0)))
@@ -104,7 +116,8 @@ namespace LabQueue
             spec.file=Resolve(replacement[0],spec.cwd,path);
             spec.args=replacement.Skip(1).ToArray();
             CheckLength(spec);
-            return Wire.Call(new Request{op="edit-command",id=id,revision=result.revision,payload=Common.Seal(spec)});
+            var reply=Wire.Call(new Request{op="edit-command",id=id,revision=result.revision,payload=Common.Seal(spec)});
+            return Remember(reply,replacement,originalLine);
         }
     }
 

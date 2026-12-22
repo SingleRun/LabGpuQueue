@@ -270,7 +270,7 @@ namespace LabQueue
                 case "submit":
                     if(a.kind=="manual")return Wire.Call(new Request{op="submit",kind="manual",name=a.name,minutes=a.minutes,notify=a.notify});
                     if(a.kind!="command")return Reply.Fail("invalid","请选择启动方式。");
-                    return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify,a.showTerminal);
+                    return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify,a.showTerminal,a.command);
                 case "set-pause-policy":
                     return Wire.Call(new Request{op=a.op,pauseMinutes=a.pauseMinutes,renewWindowMinutes=a.renewWindowMinutes,
                         previousPauseMinutes=a.previousPauseMinutes,previousRenewWindowMinutes=a.previousRenewWindowMinutes});
@@ -281,7 +281,7 @@ namespace LabQueue
                 case "read-command":return Submitter.Command(a.id);
                 case "edit-command":
                     if(!a.revision.HasValue)return Reply.Fail("invalid","请先读取原命令。");
-                    return Submitter.Command(a.id,Native.Split(a.command),a.revision);
+                    return Submitter.Command(a.id,Native.Split(a.command),a.revision,a.command);
                 case "adopt":
                     return Wire.Call(new Request{op="adopt",pid=a.pid,instance=a.instance,id=a.id,
                         name=a.id==null?a.name:null,minutes=a.id==null?a.minutes:0,notify=a.id==null?a.notify:null});
@@ -340,6 +340,22 @@ namespace LabQueue
             if(a.op=="refresh"){RefreshStatus();return;}
             if(a.op=="restored"){
                 if(restored!=null){restored=null;try{File.Delete(ResumePath);}catch{}}
+                return;
+            }
+            if(a.op=="command-history" || a.op=="clear-command-history")
+            {
+                // Keep the private history out of shared queue replies and periodic snapshots.
+                try
+                {
+                    var history=CommandHistory.Local;
+                    if(a.op=="clear-command-history")await Task.Run(()=>history.Clear());
+                    var lines=await Task.Run(()=>history.Read());
+                    Post(new {type="reply",seq=a.seq,data=new {ok=true,commandHistory=lines}});
+                }
+                catch
+                {
+                    Post(new {type="reply",seq=a.seq,data=Reply.Fail("history_error","无法访问本机命令历史。")});
+                }
                 return;
             }
             Reply reply;

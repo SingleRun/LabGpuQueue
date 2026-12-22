@@ -4,6 +4,7 @@ import {bindable,editableCommand,inSlot,keyOf,modeLabel,processKind,time,type Jo
 import {Actions,JobTime,Status,type Action} from './Jobs'
 import {call,refresh} from './bridge'
 import {WindowStrip} from './WindowFrame'
+import {CommandInput,useCommandHistory} from './CommandInput'
 import {defaultMail,mailSelection,MailDelivery,MailOptions,MailSettings} from './Mail'
 
 const releaseRule='进程退出，或最近 60 秒的单核 CPU、GPU 和读写均值同时低于 5%、5% 和 100 KB/s 时，自动释放名额，不关闭程序。'
@@ -29,7 +30,9 @@ export type SubmitOptions={job?:Job;process?:ProcessInfo;draft?:SubmitDraft}
 export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,restart}:{state:Snapshot;options:SubmitOptions;cwd:string;close:()=>void;done:(r:Response)=>void;saveDraft:(v:SubmitDraft|null)=>void;restart?:()=>void}){
   const [mode,change]=useState<Mode>(o.draft?.mode??(o.job||o.process?'adopt':'command'))
   const [name,setName]=useState(o.draft?.name??(o.process&&!o.job?o.process.program+' · PID '+o.process.pid:''))
-  const [cwd,setCwd]=useState(o.draft?.cwd??initial),[command,setCommand]=useState(o.draft?.command??''),[limit,setLimit]=useState(o.draft?.limit??'0')
+  const [cwd,setCwd]=useState(o.draft?.cwd??initial),[limit,setLimit]=useState(o.draft?.limit??'0')
+  const history=useCommandHistory(mode==='command',o.draft?.command??'')
+  const {command}=history
   const [showTerminal,setShowTerminal]=useState(o.draft?.showTerminal??true)
   const [error,fail]=useState(''),[busy,setBusy]=useState(false)
   const [mail,updateMail]=useState(o.draft?.mail??defaultMail)
@@ -77,7 +80,7 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
       {mode==='command'?<>
         <label className="field">工作目录<div className="inline"><input name="cwd" maxLength={32000} required value={cwd} onChange={e=>setCwd(e.target.value)}/>
           <button className="btn" type="button" onClick={browse}><FolderOpen/>浏览</button></div></label>
-        <label className="field">实验命令<input name="command" className="mono" required maxLength={32000} value={command} onChange={e=>setCommand(e.target.value)} placeholder={'D:\\Anaconda3\\python.exe train.py --epochs 20'}/></label>
+        <CommandInput history={history} busy={busy}/>
         <div className="terminal-choice">
           <label className="mail-option"><input type="checkbox" name="showTerminal" checked={showTerminal} onChange={e=>setShowTerminal(e.target.checked)}/>显示 CMD 输出窗口</label>
           <span>{showTerminal?'关闭窗口不会停止实验。':'后台运行，输出仍保存在个人日志中。'}</span>

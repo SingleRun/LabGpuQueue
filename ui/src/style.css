@@ -493,6 +493,14 @@ dialog pre{background:#161d2e;color:#d6e5fb;border-radius:12px;max-height:min(32
 .submit-form .field,.submit-form .modes,.submit-form .limit,.submit-form .mail-options{margin-top:13px}
 .submit-form .field{gap:5px}
 .submit-form .field input{height:37px}
+.command-heading,.command-history{display:flex;align-items:center}
+.command-heading{justify-content:space-between;gap:8px}
+.command-history{gap:4px;font-size:12px;font-weight:450;color:var(--muted);font-variant-numeric:tabular-nums}
+.command-history span{margin-right:3px}
+.command-history button{min-width:24px;height:22px;padding:0 4px;border:1px solid var(--line);border-radius:6px;background:var(--soft)}
+.command-history button:enabled:hover{background:var(--tint);color:var(--blue-ink)}
+.command-history .erase{background:none;border-color:transparent}
+.command-history .erase:enabled:hover{background:var(--blush);color:var(--red)}
 .submit-form .modal-actions{margin-top:15px;padding-top:14px}
 @media(max-height:850px){
   .modal:has(.submit-form){padding-block:17px}

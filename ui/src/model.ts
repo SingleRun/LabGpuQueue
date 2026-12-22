@@ -48,7 +48,7 @@ export type Snapshot = {
   manualGraceMinutes:number; maxMinutes:number;mail?:MailView|null
 }
 export type Init = {type:'init'; usageFirst:boolean; machine:string; cwd:string; user:string; demo:boolean; mcpPath?:string|null; installed?:boolean;version?:string;draft?:string}
-export type Response = {ok:boolean; cwd?:string; commandLine?:string; revision?:number; message?:string; code?:string; task?:Job; log?:string; mail?:MailView;update?:UpdateView}
+export type Response = {ok:boolean; commandHistory?:string[]; cwd?:string; commandLine?:string; revision?:number; message?:string; code?:string; task?:Job; log?:string; mail?:MailView;update?:UpdateView}
 export type Meter = {type:'meter';uuid:string;at:string;load:number}
 export type Packet = Init|Meter|{type:'pause-alert';message:string}|{type:'openUsage'}|{type:'prepareUpdate'}|{type:'window';maximized:boolean;nativeDrag:boolean}|{type:'heartbeat'}|{type:'snapshot';data:Snapshot & Response;year?:number;history?:boolean;backfill?:TrendPoint[]|null}|{type:'reply';seq:number;data:Response}
 export type Page = 'queue'|'history'|'outside'|'usage'|'monitor'|'performance'|'updates'|'agent'|'settings'

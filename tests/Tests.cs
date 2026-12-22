@@ -868,6 +868,28 @@ namespace LabQueue
             var secret=Common.Seal(spec);
             Check(!secret.Contains("abc!") && Common.Open(secret).args.SequenceEqual(expected),"DPAPI payload round-trip");
         }
+        static void CommandHistoryTests(string temp)
+        {
+            string file=Path.Combine(temp,"history","commands.dat");
+            var history=new CommandHistory(file);
+            Check(history.Read().Length==0 && !File.Exists(file),"empty history does not create a profile");
+            string line="\"D:\\Program Files\\Python\\python.exe\"  训练.py --name \"run one\"";
+            history.Remember(line);history.Remember("whoami.exe");history.Remember(line);
+            history.Remember("   ");history.Remember("first\nsecond");history.Remember(new string('x',32001));
+            Check(new CommandHistory(file).Read().SequenceEqual(new[]{line,"whoami.exe"}),
+                "private history persists original quotes and spacing, promotes duplicates and rejects unsafe input");
+            Check(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains("whoami.exe"),
+                "personal command history uses an encrypted file");
+            for(int i=0;i<CommandHistory.Capacity+3;i++)history.Remember("test "+i);
+            var recent=history.Read();
+            Check(recent.Length==CommandHistory.Capacity && recent.First()=="test 52" && recent.Last()=="test 3",
+                "history keeps exactly the newest fifty unique commands");
+            history.Clear();
+            Check(!File.Exists(file) && !history.Read().Any(),"clearing history removes only its private store");
+            Parallel.For(0,8,i=>new CommandHistory(file).Remember("writer "+i));
+            Check(history.Read().Distinct().Count()==8 && !Directory.GetFiles(Path.GetDirectoryName(file),"*.tmp").Any(),
+                "concurrent desktop and agent writers preserve all accepted commands without temporary files");
+        }
         static void ProcessTree()
         {
             Common.Demo=true;
@@ -905,7 +927,7 @@ namespace LabQueue
             Directory.CreateDirectory(temp);
             try
             {
-                SharedPipeAccess();Fairness(temp); Metrics(temp); Arguments(); Adjust(temp); PauseTests(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
+                SharedPipeAccess();Fairness(temp); Metrics(temp); Arguments(); CommandHistoryTests(temp); Adjust(temp); PauseTests(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
                 UpdateTests(temp);
                 Console.WriteLine("{0} checks passed.",checks);return 0;
             }

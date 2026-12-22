@@ -21,18 +21,19 @@ namespace LabQueue
         static Board form;
         static WebView2 web;
         static CoreWebView2 Core {get{return web.CoreWebView2;}}
-        static Reply Cli(string command)
+        static Reply Cli(string command,string expectedError=null)
         {
             using(var p=Process.Start(new ProcessStartInfo(exe,"--demo --json "+command)
             {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8}))
             {
                 var reply=json.Deserialize<Reply>(p.StandardOutput.ReadToEnd());
                 p.WaitForExit();
-                if(!reply.ok)throw new Exception(reply.message);
+                if(expectedError!=null)Check(!reply.ok && reply.code==expectedError,"duplicate command submission is rejected");
+                else if(!reply.ok)throw new Exception(reply.message);
                 return reply;
             }
         }
-        static string McpSubmit()
+        static string McpSubmit(bool command=false)
         {
             using(var p=Process.Start(new ProcessStartInfo(exe,"--demo mcp"){
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
@@ -42,7 +43,8 @@ namespace LabQueue
                     protocolVersion="2025-11-25",capabilities=new object(),clientInfo=new{name="sync-test",version="1"}}}));
                 p.StandardInput.WriteLine(json.Serialize(new {jsonrpc="2.0",method="notifications/initialized"}));
                 p.StandardInput.WriteLine(json.Serialize(new {jsonrpc="2.0",id=2,method="tools/call",@params=new{
-                    name="gpu_submit",arguments=new{name="MCP sync test",kind="manual"}}}));
+                    name="gpu_submit",arguments=command?(object)new{name="MCP command test",kind="command",cwd=Environment.SystemDirectory,
+                        command=new[]{"whoami.exe","quoted argument"}}:new{name="MCP sync test",kind="manual"}}}));
                 p.StandardInput.Close();
                 var lines=p.StandardOutput.ReadToEnd().Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
                 p.WaitForExit();
@@ -87,6 +89,78 @@ namespace LabQueue
                 json.Serialize(value)+");el.dispatchEvent(new Event('input',{bubbles:true}));})()");
             await Task.Delay(80);
         }
+        static async Task HistoryKey(bool older)
+        {
+            string key=older?"ArrowUp":"ArrowDown";
+            int vk=older?38:40;
+            foreach(string type in new[]{"keyDown","keyUp"})
+                await Core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",json.Serialize(new{
+                    type,key,code=key,windowsVirtualKeyCode=vk,nativeVirtualKeyCode=vk}));
+            await Task.Delay(70);
+        }
+        static async Task CheckCommandHistory()
+        {
+            // The CLI, MCP and two completed desktop actions used the same demo profile.
+            string id=McpSubmit(true);
+            Cli("submit --name duplicate -- whoami.exe /priv","already_queued");
+            Cli("cancel "+id);
+            await Click(".refresh");
+            await Wait("!document.querySelector('[data-job]') && !document.querySelector('[data-action=submit]').disabled");
+            await Click("[data-action=submit]");
+            await WaitFor("button[aria-label=上一条命令]:enabled");
+            await Fill("name","未提交的实验");
+            await Fill("command","python 草稿.py --epochs 40");
+            await Fill("minutes","26");
+            await Js("document.querySelector('[name=command]').focus()");
+            const string value="document.querySelector('[name=command]').value";
+            await HistoryKey(true);
+            Check(await Js(value+"==='whoami.exe \"quoted argument\"' && document.activeElement.selectionStart==="+value+".length")=="true",
+                "Up skips a rejected submission, recalls the MCP command with quoting and positions the caret at the end");
+            await TextButton(".modes button","自行启动");
+            await TextButton(".modes button","自动执行命令");
+            await HistoryKeyFocus();
+            await HistoryKey(false);
+            Check(await Js(value+"==='python 草稿.py --epochs 40'")=="true","switching launch modes preserves history position and draft");
+            await HistoryKey(true);
+            await HistoryKey(true);
+            Check(await Js(value+"==='whoami.exe /user'")=="true","Up recalls the successful desktop edit");
+            await Click("button[aria-label=上一条命令]");
+            Check(await Js(value+"==='whoami.exe /groups' && document.activeElement.name==='command'")=="true",
+                "the clickable up arrow also recalls a CLI edit and returns focus");
+            await HistoryKey(true);
+            Check(await Js(value+"==='whoami.exe'")=="true","the original desktop submission remains available");
+            await HistoryKey(true);await HistoryKey(true);
+            Check(await Js(value+".includes('Start-Sleep') && document.querySelector('button[aria-label=上一条命令]').disabled")=="true",
+                "command history stops at its oldest entry and skips unsubmitted drafts and manual tasks");
+            await Click("button[aria-label=下一条命令]");
+            await HistoryKey(false);await HistoryKey(false);await HistoryKey(false);
+            await Fill("command","edited recall");
+            await HistoryKey(false);await HistoryKey(false);
+            Check(await Js(value+"==='python 草稿.py --epochs 40' && document.querySelector('[name=name]').value==='未提交的实验' && "+
+                "document.querySelector('[name=minutes]').value==='26' && document.querySelector('button[aria-label=下一条命令]').disabled")=="true" &&
+                !Cli("status").tasks.Any(t=>t.Active),"Down restores the original draft without changing other fields or submitting");
+            await Js(@"for(const mods of [{isComposing:true},{ctrlKey:true},{shiftKey:true},{altKey:true},{metaKey:true}])
+                document.querySelector('[name=command]').dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'ArrowUp',...mods}))");
+            Check(await Js(value+"==='python 草稿.py --epochs 40'")=="true","modifiers and input method composition never navigate history");
+            await Click("button[aria-label=清空命令历史]");
+            await TextButton(".command-history button","取消");
+            await HistoryKeyFocus();
+            await HistoryKey(true);
+            Check(await Js(value+"==='whoami.exe \"quoted argument\"'")=="true","editing a recalled command leaves the saved copy intact");
+            await Click("button[aria-label=清空命令历史]");
+            await TextButton(".command-history button","确认清空");
+            await Wait("document.querySelector('.command-history').innerText.includes('暂无命令历史')");
+            Check(await Js(value+"==='whoami.exe \"quoted argument\"'")=="true","clear removes only saved history, preserving the visible command");
+            await Click("dialog .modal-head button");
+            await Click("[data-action=submit]");
+            await Fill("command","no history");
+            await HistoryKeyFocus();
+            await HistoryKey(true);
+            Check(await Js(value+"==='no history' && !document.querySelector('.command-history button:enabled')")=="true",
+                "clearing survives closing and reopening the submit dialog");
+            await Click("dialog .modal-head button");
+        }
+        static Task<string> HistoryKeyFocus(){return Js("document.querySelector('[name=command]').focus()");}
         static async Task Exercise()
         {
             await WaitFor("[data-mode=demo][data-page=usage] [data-date]");
@@ -296,6 +370,7 @@ namespace LabQueue
                 await Click(".refresh");
                 await Wait("!document.querySelector('[data-job]')");
             }
+            await CheckCommandHistory();
             await Click("[data-nav=history]");
             await WaitFor("[data-status=cancelled]");
             await Click(".job-name");
