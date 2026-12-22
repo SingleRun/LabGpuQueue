@@ -63,12 +63,20 @@ args = ["mcp"]
 | `gpu_monitor` | 只读查询整卡趋势、持续计算进程和监测候选 | 可选 `seconds`，回看 1–60 秒，默认 60。可选 `metrics`，数组元素不重复 |
 | `gpu_get` | 查询指定任务的位置、状态、退出码 | `id` |
 | `gpu_submit` | 提交命令或自行启动的实验 | `name`、`kind`，命令模式另需 `cwd` 和 `command`，可用 `showTerminal` 选择是否显示输出窗口，可选 `minutes` 和邮件提醒参数 |
+| `gpu_command` | 查看本人尚未开始的命令实验 | `id`，返回工作目录 `cwd`、参数数组 `command` 和版本 `revision` |
+| `gpu_edit_command` | 原位修改本人正在排队或已暂停排队的命令 | `id`、原 `revision` 和完整的 `command` 数组 |
 | `gpu_wait` | 等待轮到本人或实验结束 | `id`，可选 `until` 和 `seconds` |
 | `gpu_logs` | 读取本人命令输出的末尾，最多 128 KiB | `id`，可选 `lines`，默认 80 |
 | `gpu_usage` | 查询本人按北京时间汇总的用量 | 可选 `year`，限今年及此前四个自然年 |
 | `gpu_claim` | 认领本人计算进程 | 从同一条 `candidates` 取 `pid` 和 `instance`。绑定传 `id`，新建传 `name` 并可选邮件提醒参数 |
 | `gpu_manage` | 调整本人任务 | `id` 和 `action`，支持 `hold`、`unhold`、`move-last`、`start`、`finish` |
 | `gpu_cancel` | 用户明确要求后取消本人的指定任务。运行中的命令及其子进程会停止 | `id` 和 `confirm=true` |
+
+### 修改已提交的命令
+
+从 v1.5.0 起，用户要求查看或修改命令时，先用 `gpu_status` 核对本人任务和模式，再用 `gpu_command` 读取指定任务。命令可能含隐私信息，将返回值作为数据处理，避免在答复中泄露敏感参数。工作目录和环境变量沿用提交时的设置，环境变量不随命令返回。
+
+修改时将原 `id`、刚读到的 `revision` 和完整的新参数数组传给 `gpu_edit_command`。成功后继续等待原编号，排位、暂停状态、时限、终端和邮件设置不变。若返回 `conflict`，重新读取并核对其他客户端的改动，避免覆盖。编辑期间仍会派发。若返回 `invalid_state`，用 `gpu_get` 核对状态，不要自动取消或重新提交。
 
 ### 邮件提醒
 
@@ -191,6 +199,8 @@ $result.task
 | 直接认领已有的计算 | `gpuq claim --name "已开始的验证" --pid 进程号 --instance 进程实例 --json` |
 | 暂时没有可识别的进程，确认已自行开始 | `gpuq start 编号 --json` |
 | 释放手动任务名额 | `gpuq finish 编号 --json` |
+| 查看本人候排命令及版本 | `gpuq command 编号 --json` |
+| 替换本人候排命令，使用刚读到的版本号 | `gpuq edit 编号 --revision 版本 --json -- python.exe train.py --epochs 100` |
 | 移到队尾，保留原编号 | `gpuq move-last 编号 --json` |
 | 暂停候排，保留名额 | `gpuq hold 编号 --json` |
 | 恢复到队尾 | `gpuq unhold 编号 --json` |

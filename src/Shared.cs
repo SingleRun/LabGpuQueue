@@ -82,12 +82,17 @@ namespace LabQueue
         public MailView mail;
         public UpdateView update;
         public string log;
+        public int? revision;
+        // Populated by an explicit owner-side read only. Never included in TaskInfo.
+        public string cwd,commandLine;
+        public string[] command;
         public static Reply Fail(string code, string message) { return new Reply { ok=false, code=code, message=message }; }
     }
     public sealed class Request
     {
         public string op, id, name, payload, kind, instance;
         public int minutes, pid, year;
+        public int? revision;
         public bool showTerminal=true;
         public bool includeUsage,activeOnly,calendarView,includeTrend;
         public bool mailDetails;

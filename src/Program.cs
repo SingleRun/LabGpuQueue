@@ -52,6 +52,8 @@ namespace LabQueue
       认领生效后，最近 60 秒单核 CPU、GPU 和读写均值同时低于 5%、5%、100 KB/s 时自动释放名额，不关闭程序。
   gpuq claim --pid 进程号 --job 编号           绑定到本人已有的手动任务
   gpuq start 编号 | finish 编号               确认自行启动或释放名额，不结束进程
+  gpuq command 编号                          查看本人候排任务的工作目录、命令和版本
+  gpuq edit 编号 [--revision 版本] -- 程序 参数  替换本人候排命令，保留位置和设置
   gpuq move-last 编号                        将自己的候排任务移至队尾
   gpuq hold 编号 | unhold 编号               暂停自己的候排任务或恢复到队尾
   gpuq run --name 名称 [选项] -- 程序 参数      提交并等待，结束后返回实验退出码
@@ -146,6 +148,7 @@ namespace LabQueue
                 if(r.candidates!=null) foreach(var p in r.candidates)
                     Console.WriteLine("本人可认领    {0}    PID {1}    会话 {2}    {3}    60 秒 GPU 均值 {4:0.##}%",p.program,p.pid,p.sessionId,p.gpuType,p.processAveragePercent);
                 if(r.task!=null) PrintTask(r.task);
+                if(r.command!=null) Console.WriteLine("工作目录  {0}\n命令版本  {1}\n实验命令  {2}",r.cwd,r.revision,r.commandLine);
                 if(r.tasks!=null)
                 {
                     if(!r.tasks.Any(j=>j.Active)) Console.WriteLine("当前没有运行或排队的实验。");
@@ -240,7 +243,7 @@ namespace LabQueue
                 }
                 if(op=="mcp" && a.Count==0 && split<0 && !json)return Mcp.Run();
                 Console.OutputEncoding=new UTF8Encoding(false);
-                if(split>=0 && op!="run" && op!="submit") throw new Problem("invalid","只有 submit 和 run 接受实验命令。");
+                if(split>=0 && op!="run" && op!="submit" && op!="edit") throw new Problem("invalid","只有 submit、run 和 edit 接受实验命令。");
                 switch(op)
                 {
                     case "help":case "-h":case "--help": Console.WriteLine(Help); return 0;
@@ -274,6 +277,10 @@ namespace LabQueue
                             stamp=candidate.instance;
                         }
                         return Print(Wire.Call(new Request{op="adopt",id=job,pid=pid,instance=stamp,name=title,minutes=minutes,notify=claimMail}));
+                    case "command":case "edit":
+                        int rev=op=="edit"?Number(a,"--revision",-1,Int32.MaxValue):-1;
+                        if(a.Count!=1 || !Common.ValidId(a[0])) throw new Problem("bad_id","请指定有效任务编号。");
+                        return Print(Submitter.Command(a[0],op=="edit"?command:null,rev<0?(int?)null:rev));
                     case "submit":case "run":
                         string name=Pop(a,"--name"); string cwd=Pop(a,"--cwd");
                         int mins=Number(a,"--minutes",0,525600);

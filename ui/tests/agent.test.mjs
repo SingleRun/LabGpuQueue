@@ -30,10 +30,10 @@ test('demo registration cannot replace the shared queue and has no real process 
   assert.ok(!toolGuide('demo').some(([name])=>name==='gpu_claim'))
 })
 
-test('read-only help offers monitoring only, while shared help covers the ten public tools',()=>{
+test('read-only help offers monitoring only, while shared help covers the twelve public tools',()=>{
   assert.deepEqual(toolGuide('readonly').map(([name])=>name),['gpu_status','gpu_monitor'])
   assert.ok(promptExamples('readonly').every(({text})=>!text.includes('gpu_submit')))
   assert.deepEqual(toolGuide('service').map(([name])=>name),[
-    'gpu_status','gpu_monitor','gpu_get','gpu_submit','gpu_wait','gpu_logs','gpu_usage','gpu_claim','gpu_manage','gpu_cancel'])
+    'gpu_status','gpu_monitor','gpu_get','gpu_submit','gpu_command','gpu_edit_command','gpu_wait','gpu_logs','gpu_usage','gpu_claim','gpu_manage','gpu_cancel'])
   assert.ok(promptExamples('service').some(({text})=>text.includes('gpu_submit')&&text.includes('gpu_wait')&&text.includes('原编号')))
 })

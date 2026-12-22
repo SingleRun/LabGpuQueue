@@ -112,7 +112,7 @@ namespace LabQueue
             await WaitFor("[data-page=agent] [data-guide=config]");
             Check(await Js(@"document.querySelector('[data-guide=config]').textContent==="+json.Serialize("codex mcp add lab_gpu_queue -- '"+launcher+"' mcp")+@" &&
                 document.querySelector('.agent-check').textContent.includes('service') && document.querySelector('.agent-check').textContent.includes('LAB\\chen') &&
-                document.querySelectorAll('.agent-tools dt').length===10 && !document.querySelector('[data-nav=updates]')")=="true",
+                document.querySelectorAll('.agent-tools dt').length===12 && !document.querySelector('[data-nav=updates]')")=="true",
                 "ordinary users can discover the MCP guide with launcher path, expected identity and all shared tools");
             await TextButton(".agent-topics button","提交并等待");
             await Save("agent");
@@ -204,12 +204,37 @@ namespace LabQueue
             await Save("warning");
             var person=r.tasks[1];
             person.mine=true;r.tasks[0].mine=false;
-            r.user=person.user;
+            r.user=person.user;r.admin=false;r.gpu.outside.Clear();
             await Show(r);
-            await Click("[data-menu='"+person.id+"']");
-            await Save("waiting");
-            await Js("window.dispatchEvent(new Event('resize'))");
-            r.tasks.RemoveAt(0);r.gpu.outside.Clear();
+            EventHandler<CoreWebView2WebMessageReceivedEventArgs> commandPreview=(sender,args)=>{
+                var packet=json.Deserialize<DesktopAction>(args.WebMessageAsJson);
+                if(packet.id!=person.id)return;
+                Reply data;
+                if(packet.op=="logs")data=new Reply{log="实验尚未开始。"};
+                else if(packet.op=="read-command")data=new Reply{revision=0,cwd=@"D:\Experiments\vision",
+                    commandLine=@"D:\Anaconda3\python.exe train.py --imgsz 640 --epochs 50"};
+                else return;
+                Core.PostWebMessageAsJson(json.Serialize(new {type="reply",seq=packet.seq,data=data}));
+            };
+            Core.WebMessageReceived+=commandPreview;
+            try{
+                await Click("[data-job='"+person.id+"'] .job-name");
+                await WaitFor(".detail-actions [data-action=edit-command]");
+                await Wait("document.querySelector('dialog pre')?.innerText.includes('实验尚未开始')");
+                await Save("edit-details");
+                await Click("dialog .modal-head button");
+                await Click("[data-menu='"+person.id+"']");
+                await WaitFor(".menu [data-action=edit-command]");
+                await Save("waiting");
+                await Click(".menu [data-action=edit-command]");
+                await WaitFor("textarea[name=editCommand]");
+                await Fill("editCommand",@"D:\Anaconda3\python.exe train.py --imgsz 640 --epochs 100");
+                Check(await Js("!document.querySelector('dialog button[type=submit]').disabled")=="true",
+                    "editing a pending command enables Save");
+                await Save("edit-dialog");
+                await Click("dialog .modal-head button");
+            }finally{Core.WebMessageReceived-=commandPreview;}
+            r.admin=true;r.tasks.RemoveAt(0);
             person.kind="manual";person.status="ready";person.position=null;
             person.readyUntil=now.AddMinutes(10).ToString("o");
             r.tasks[1].position=1;r.tasks[2].position=2;

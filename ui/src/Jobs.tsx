@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react'
-import {Activity,ArrowDownToLine,Bot, Check,ChevronLeft,ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock3, Copy, Ellipsis, FileText, History, Inbox, Link2, ListOrdered, Monitor, Pause, Play, Search, SquareTerminal, Trash2, X} from 'lucide-react'
-import {active,bindable,elapsed,inSlot,keyOf,modeLabel,processes,processKind,shortName,statusName,time,waiting,type Job,type ProcessInfo,type Snapshot} from './model'
+import {Activity,ArrowDownToLine,Bot, Check,ChevronLeft,ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock3, Copy, Ellipsis, FileText, History, Inbox, Link2, ListOrdered, Monitor, Pause, Pencil, Play, Search, SquareTerminal, Trash2, X} from 'lucide-react'
+import {active,bindable,editableCommand,elapsed,inSlot,keyOf,modeLabel,processes,processKind,shortName,statusName,time,waiting,type Job,type ProcessInfo,type Snapshot} from './model'
 
 export type Action=(op:string,job:Job)=>void
 export function Avatar({user}:{user:string}){
@@ -23,6 +23,7 @@ export function Actions({job:j,admin,act}:{job:Job;admin:boolean;act:Action}){
   return <>
     <button onClick={()=>act('details',j)}><FileText/>{j.mine&&j.kind==='command'?'个人日志':'实验详情'}</button>
     <button onClick={()=>act('copy',j)}><Copy/>复制编号</button>
+    {editableCommand(j)&&<button data-action="edit-command" onClick={()=>act('edit-command',j)}><Pencil/>修改命令</button>}
     {j.mine && j.status==='queued' && <button onClick={()=>act('move-last',j)}><ArrowDownToLine/>移到队尾</button>}
     {j.mine && waiting(j) && (j.status==='held'?<button onClick={()=>act('unhold',j)}><Play/>恢复排队</button>:<button onClick={()=>act('hold',j)}><Pause/>暂停排队</button>)}
     {bindable(j)&& <button onClick={()=>act('adopt',j)}><Link2/>认领进程</button>}

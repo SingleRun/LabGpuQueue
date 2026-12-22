@@ -12,14 +12,14 @@ import {Brand,Device,Trend} from './Device'
 import {Avatar,Jobs,Outside} from './Jobs'
 import {Usage} from './Usage'
 import {Performance} from './Analysis'
-import {Confirm,Details,Submit,MailDialog,type SubmitOptions,type SubmitDraft} from './Dialogs'
+import {Confirm,Details,EditCommand,Submit,MailDialog,type SubmitOptions,type SubmitDraft} from './Dialogs'
 import './style.css'
 import './updates.css'
 import './agent.css'
 
 const titles:Record<Page,string>={queue:'当前队列',history:'历史记录',outside:'队列外计算',usage:'我的用量',monitor:'实时监测',performance:'性能分析',updates:'系统更新',agent:'Agent 接入'}
 const icons={queue:ListOrdered,history:History,outside:TriangleAlert,usage:ChartNoAxesColumn,monitor:Activity,performance:Gauge,updates:ArrowUpCircle,agent:Bot}
-type Overlay={kind:'submit';options:SubmitOptions}|{kind:'detail';job:Job}|{kind:'confirm';op:string;job:Job}|{kind:'mail'}
+type Overlay={kind:'submit';options:SubmitOptions}|{kind:'detail'|'edit-command';job:Job}|{kind:'confirm';op:string;job:Job}|{kind:'mail'}
 type Message={text:string;alert?:boolean}
 type ClockHandle={mark:()=>void}
 const clock=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false})
@@ -53,7 +53,7 @@ function App(){
   const pendingRestore=useRef(false)
   async function restart(){
     const draft=draftRef.current
-    if(busy||restarting.current||!init?.installed||overlay?.kind==='mail'||overlay?.kind==='confirm'||
+    if(busy||restarting.current||!init?.installed||overlay?.kind==='mail'||overlay?.kind==='confirm'||overlay?.kind==='edit-command'||
        (overlay?.kind==='submit'&&!draft))return
     restarting.current=true
     try{
@@ -182,6 +182,7 @@ function App(){
   }
   function act(op:string,j:Job){
     if(op==='details'){setOverlay({kind:'detail',job:j});return}
+    if(op==='edit-command'){setOverlay({kind:'edit-command',job:j});return}
     if(op==='adopt'){submit({job:j});return}
     if(['start','cancel','finish'].includes(op)){setOverlay({kind:'confirm',op,job:j});return}
     void execute(op,j)
@@ -267,6 +268,7 @@ function App(){
     </div>
     {overlay?.kind==='submit'&&<Submit state={s} options={overlay.options} saveDraft={saveDraft} restart={upgrade&&connected?restart:undefined} cwd={init.cwd} close={close} done={r=>{close();go('queue');notify({text:r.message||(r.task?.pid?'已认领计算进程':'实验已提交')})}}/>}
     {overlay?.kind==='mail'&&<MailDialog state={s} close={close}/>}
+    {overlay?.kind==='edit-command'&&<EditCommand job={overlay.job} current={s.tasks.find(j=>j.id===overlay.job.id)} close={close} done={()=>{close();notify({text:'命令已修改，排队顺序保持不变'})}}/>}
     {overlay?.kind==='detail'&&<Details job={s.tasks.find(j=>j.id===overlay.job.id)??overlay.job} admin={s.admin} close={close} act={act}/>}
     {overlay?.kind==='confirm'&&<Confirm op={overlay.op} job={overlay.job} close={close} run={()=>execute(overlay.op,overlay.job)} busy={busy}/>}
     {message&&!overlay&&<div className={'toast '+(message.alert?'error':'')} role="status">{message.alert?<CircleAlert/>:<Check/>}{message.text}<button onClick={()=>notify(undefined)} aria-label="关闭通知"><X size={16}/></button></div>}

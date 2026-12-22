@@ -256,10 +256,10 @@ button.negative:hover{background:var(--blush)}
 .heat .panel-title{padding:0;min-height:36px}
 .intro{margin-top:7px}
 .select{position:relative;display:inline-flex;align-items:center;min-width:0}
-.select select,.field input,.limit input{padding:0 11px;height:36px;border:1px solid var(--line);border-radius:9px;outline:none;background:var(--panel);color:var(--ink);font-size:13px;font-weight:450;min-width:0}
+.select select,.field input,.field textarea,.limit input{padding:0 11px;height:36px;border:1px solid var(--line);border-radius:9px;outline:none;background:var(--panel);color:var(--ink);font-size:13px;font-weight:450;min-width:0}
 .select select{appearance:none;padding-right:34px;width:100%;cursor:pointer}
 .select svg{pointer-events:none;position:absolute;right:11px;color:var(--muted)}
-.field input:focus,.select select:focus,.limit input:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--tint)}
+.field input:focus,.field textarea:focus,.select select:focus,.limit input:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--tint)}
 input::placeholder{color:var(--sub)}
 .chart-scroll{overflow-x:auto;margin:0 -6px;padding:25px 9px 18px}
 .heat-chart{--gap:clamp(2px,.31vw,6px);position:relative;display:grid;grid-template-columns:34px minmax(0,1fr);grid-template-rows:auto auto;gap:10px 5px;min-width:595px;color:var(--muted);font-size:11px}
@@ -300,7 +300,8 @@ dialog:has(.submit-form){scroll-padding-top:48px}
 .field{display:flex;flex-direction:column;gap:7px;margin-top:18px;font-size:13px;color:var(--text);font-weight:550}
 .field input,.field .select select{height:40px;max-width:100%;border-radius:10px;font-size:13.5px}
 .field input:read-only{background:var(--soft)}
-input.mono,pre{font-family:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace}
+.field textarea.mono{height:112px;min-height:84px;max-height:36vh;resize:vertical;line-height:1.65;padding:10px 12px;overflow-wrap:anywhere}
+input.mono,textarea.mono,pre{font-family:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace}
 .inline,.limit,.modal-actions,.detail-actions,.detail-heading,.log-title,.confirm{display:flex;align-items:center;gap:10px}
 .inline input,.inline .select{flex:1}
 .inline .btn{min-height:40px;min-width:78px}

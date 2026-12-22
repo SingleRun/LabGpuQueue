@@ -103,10 +103,10 @@ with Session() as c:
     check(c.init("2099-01-01") == "2025-11-25" and c.rpc("ping")["result"] == {},
           "version negotiation, ping and silent notifications")
     tools = c.rpc("tools/list")["result"]["tools"]
-    names = {"gpu_status", "gpu_submit", "gpu_wait", "gpu_get", "gpu_claim",
+    names = {"gpu_status", "gpu_submit", "gpu_command", "gpu_edit_command", "gpu_wait", "gpu_get", "gpu_claim",
              "gpu_manage", "gpu_cancel", "gpu_logs", "gpu_usage", "gpu_monitor"}
     check({t["name"] for t in tools} == names and all(t["inputSchema"]["additionalProperties"] is False for t in tools),
-          "ten tools with strict schemas and no service administration")
+          "twelve tools with strict schemas and no service administration")
     monitor = next(t for t in tools if t["name"] == "gpu_monitor")
     claim_help = next(t["description"] for t in tools if t["name"] == "gpu_claim")
     get_help = next(t["description"] for t in tools if t["name"] == "gpu_get")
@@ -159,6 +159,8 @@ with Session() as c:
           "default notifications match the desktop checklist")
     jid = job["id"]
     check(job["mine"] and cli("get", jid)["task"]["name"] == "交互实验 · 甲", "UTF-8 submission is visible to the CLI")
+    c.tool("gpu_command", "invalid_state", id=jid)
+    c.tool("gpu_edit_command", "invalid_state", id=jid, revision=0, command=["whoami"])
     c.tool("gpu_manage", id=jid, action="move-last")
     c.tool("gpu_manage", id=jid, action="hold")
     dupe = c.tool("gpu_submit", "already_queued", name="duplicate", kind="manual")
@@ -185,6 +187,21 @@ with Session() as c:
                        finishEvents=["succeeded", "cancelled"], notifyOnReady=True)["task"]
     jid = submitted["id"]
     check(submitted["showTerminal"] is False, "MCP accepts a windowless command")
+    original = c.tool("gpu_command", id=jid)
+    check(original["command"][1:] == cmd[1:] and original["revision"] == 0 and "env" not in original,
+          "explicit MCP read returns argv without private environment")
+    c.tool("gpu_edit_command", "invalid", id=jid, command=cmd)
+    c.tool("gpu_edit_command", "bad_command", id=jid, revision=0, command=["missing-gpuq-executable-123"])
+    c.tool("gpu_manage", id=jid, action="hold")
+    edited = c.tool("gpu_edit_command", id=jid, revision=0, command=cmd[:-1]+["已修改 参数"])
+    check(edited["task"]["status"] == "held" and edited["task"]["id"] == jid and edited["revision"] == 1
+          and edited["task"]["notify"] == submitted["notify"] and edited["task"]["timeLimitMinutes"] == 2,
+          "MCP edit preserves hold, ID, timeout and notification choices")
+    c.tool("gpu_edit_command", "conflict", id=jid, revision=0, command=cmd)
+    check(c.tool("gpu_command", id=jid)["command"][-1] == "已修改 参数" and
+          "已修改 参数" not in json.dumps(c.tool("gpu_status"), ensure_ascii=False),
+          "stale save cannot overwrite edits and shared status omits commands")
+    c.tool("gpu_manage", id=jid, action="unhold")
     check(submitted["notify"]["cancelled"] and not submitted["notify"]["failure"], "custom finish selection on command tasks")
     c.send("tools/call", {"name": "gpu_wait", "arguments": {"id": jid, "seconds": 30}}, "disconnect")
     c.rpc("ping")
@@ -196,7 +213,7 @@ with Session() as c:
     result = c.tool("gpu_wait", id=jid, until="finished", seconds=12)
     log = c.tool("gpu_logs", id=jid, lines=10)["log"]
     check(result["task"].get("terminalPid") is None and result["task"]["showTerminal"] is False, "MCP background command creates no viewer")
-    check(result["finished"] and result["task"]["exitCode"] == 0 and "两个 参数" in log and " / -1" in log,
+    check(result["finished"] and result["task"]["exitCode"] == 0 and "已修改 参数" in log and " / -1" in log,
           "queued argv, Unicode logs, CPU-only worker and terminal state")
     for _ in range(35):
         receipt = c.tool("gpu_get", id=jid)["task"]
@@ -231,7 +248,7 @@ with Session() as c:
     discover = c.rpc("server/discover", _meta=meta)["result"]
     listed = c.rpc("tools/list", _meta=meta)["result"]
     called = c.rpc("tools/call", _meta=meta, name="gpu_status", arguments={})["result"]
-    check(version in discover["supportedVersions"] and len(listed["tools"]) == 10 and called["resultType"] == "complete"
+    check(version in discover["supportedVersions"] and len(listed["tools"]) == 12 and called["resultType"] == "complete"
           and called["structuredContent"]["paused"], "per-request version, discovery and tool calls")
     meta["io.modelcontextprotocol/protocolVersion"] = "unknown"
     check(c.rpc("tools/list", _meta=meta)["error"]["code"] == -32022, "unsupported per-request version reported")

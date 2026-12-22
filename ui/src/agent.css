@@ -32,7 +32,7 @@ nav [data-nav=agent] small{font-size:10.5px;letter-spacing:.3px}
 .agent-tools summary{cursor:pointer;gap:8px;list-style:none;font-weight:550;user-select:none}
 .agent-tools[open] summary>svg:last-child{transform:rotate(180deg)}
 .agent-tools dl{margin:10px 0 0;font-size:13px}
-.agent-tools dl>div{display:grid;grid-template-columns:120px 1fr;align-items:baseline;padding:8px 0}
+.agent-tools dl>div{display:grid;grid-template-columns:160px 1fr;align-items:baseline;padding:8px 0}
 .agent-tools dl>div+div{border-top:1px solid var(--fine)}
 .agent-tools dt{color:var(--blue-ink)}
 .agent-tools dd{margin:0}

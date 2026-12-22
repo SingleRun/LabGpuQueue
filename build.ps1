@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param([switch]$Tests,[switch]$Package,[switch]$InitializePublisher,[switch]$DesktopCompatible,
-    [string]$ReleaseNotes='候选进程均值显示已采样时段的 GPU 平均占用率，悬停查看采样进度。告警和认领仍需完整的 60 秒采样。需完整更新调度服务和客户端。')
+    [string]$ReleaseNotes='提交者可通过桌面、CLI 和 MCP 修改排队中或已暂停的实验命令，保留任务编号、队列位置、工作目录和原有设置。需完整更新调度服务和客户端。')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

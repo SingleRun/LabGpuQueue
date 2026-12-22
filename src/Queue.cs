@@ -11,7 +11,7 @@ namespace LabQueue
     {
         public string id, sid, user, name, payload, status, submittedAt, startedAt, endedAt, reason;
         public string kind="command", readyUntil, instance, program, yieldTo;
-        public int session, minutes;
+        public int session, minutes, commandRevision;
         public bool useDefaultManualLimit;
         public bool showTerminal=true;
         public MailSelection notify;
@@ -364,6 +364,26 @@ namespace LabQueue
                         error=Adopt(caller,req,ref entry);
                         if(error!=null) return error;
                         if(entry.Pending) reply.message="认领申请已排队。轮到后自动归入队列并开始检测空闲。";
+                        break;
+                    case "read-command":case "edit-command":
+                        if(entry==null)return Reply.Fail("not_found","没有该任务，或记录已过期。");
+                        if(entry.sid!=caller.Sid)return Reply.Fail("denied","只有提交者可以查看或修改命令。");
+                        if(entry.Manual || !entry.Pending)
+                            return Reply.Fail("invalid_state","只能修改正在排队或已暂停排队的命令实验。");
+                        if(req.op=="read-command")reply.payload=entry.payload;
+                        else
+                        {
+                            if(req.revision==null || String.IsNullOrWhiteSpace(req.payload) || req.payload.Length>Common.MaxPayload)
+                                return Reply.Fail("invalid","请提供命令版本和有效的实验命令。");
+                            if(req.revision!=entry.commandRevision)
+                                return Reply.Fail("conflict","命令已在其他窗口或客户端修改。请重新读取后再编辑。");
+                            string old=entry.payload;
+                            entry.payload=req.payload;
+                            entry.commandRevision++;
+                            try {Save();} catch {entry.payload=old;entry.commandRevision--;throw;}
+                            reply.message="命令已修改，排队顺序保持不变。";
+                        }
+                        reply.revision=entry.commandRevision;
                         break;
                     case "move-last":case "hold":case "unhold":
                         if(entry==null) return Reply.Fail("not_found","没有该任务，或记录已过期。");

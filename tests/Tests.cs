@@ -76,12 +76,36 @@ namespace LabQueue
                 var status=queue.Handle(b,new Request{op="status",id=first});
                 Check(!Common.Json(status).Contains("private-data") && !Common.Json(status).Contains("sid-a") && !status.tasks[0].mine,
                     "status never exposes command, session token or SID");
+                Check(Op(queue,b,"read-command",first).code=="denied" && Op(queue,admin,"read-command",first).code=="denied" &&
+                    queue.Handle(admin,new Request{op="edit-command",id=first,revision=0,payload="overwrite"}).code=="denied",
+                    "other users including administrators cannot read or edit a queued command");
+                var orig=Op(queue,a,"read-command",first);
+                Check(orig.payload=="private-data" && orig.revision==0 &&
+                    !Common.Json(Op(queue,a,"get",first)).Contains("private-data"),"command access requires an explicit owner request");
+                Check(queue.Handle(a,new Request{op="edit-command",id=first,revision=0,payload=""}).code=="invalid" &&
+                    queue.Handle(a,new Request{op="edit-command",id=first,payload="missing revision"}).code=="invalid" &&
+                    queue.Handle(a,new Request{op="edit-command",id=first,revision=0,payload=new string('x',Common.MaxPayload+1)}).code=="invalid",
+                    "invalid edits leave the existing payload unchanged");
+                var changes=new Reply[10];
+                Parallel.For(0,changes.Length,i=>changes[i]=queue.Handle(User("a",i+1),
+                    new Request{op="edit-command",id=first,revision=0,payload="edit-"+i}));
+                var saved=changes.Single(x=>x.ok);
+                Check(changes.Count(x=>x.code=="conflict")==9 && saved.task.id==first && saved.task.position==j.position &&
+                    saved.task.submittedAt==j.submittedAt && saved.task.timeLimitMinutes==j.timeLimitMinutes && saved.revision==1 &&
+                    saved.payload==null && Op(queue,a,"read-command",first).payload=="edit-"+Array.IndexOf(changes,saved),
+                    "concurrent editors preserve the original slot and only one save wins");
                 var running=queue.Waiting()[0]; running.status="running"; running.startedAt=Common.Now(); queue.state.lastSid=a.Sid;
+                Check(Op(queue,a,"read-command",first).code=="invalid_state" &&
+                    queue.Handle(a,new Request{op="edit-command",id=first,revision=1,payload="late"}).code=="invalid_state",
+                    "dispatch between reading and saving prevents a late edit");
                 Check(queue.Handle(a,Add("a2")).ok,"one running and one waiting allowed");
                 Check(queue.Handle(a,Add("a3")).code=="already_queued","second waiting task rejected while running");
                 waiter=queue.Handle(b,Add("b1")).task.id;queue.Handle(c,Add("c1"));
                 Check(String.Join(",",queue.Waiting().Select(x=>x.name))=="b1,a2,c1","skip immediate repeat with other users waiting");
                 Check(queue.Handle(a,new Request {op="get",id=waiter}).task.position==1,"reported position reflects dispatch order");
+                var changed=queue.Handle(b,new Request{op="edit-command",id=waiter,revision=0,payload="revised"});
+                Check(changed.ok && changed.task.position==1 && String.Join(",",queue.Waiting().Select(x=>x.name))=="b1,a2,c1",
+                    "editing leaves multi-user fairness and order untouched");
                 Check(queue.Handle(admin,new Request {op="pause"}).paused,"admin pauses new dispatches");
                 Check(queue.Handle(admin,new Request {op="cancel",id=queue.Waiting().Last().id}).ok,"admin cancellation");
                 Check(queue.state.jobs.Last().payload==null,"finished payload purged");
@@ -92,7 +116,12 @@ namespace LabQueue
             {
                 Check(queue.state.paused && queue.Waiting().Count==2 && queue.Waiting()[0].id==waiter,"restart preserves pause and waiting order");
                 Check(queue.Handle(a,new Request {op="get",id=first}).task.status=="interrupted","restart does not replay running experiment");
+                Check(Op(queue,b,"read-command",waiter).revision==1 && Op(queue,b,"read-command",waiter).payload=="revised",
+                    "the command version and replacement survive a scheduler restart");
                 Check(queue.Handle(b,new Request {op="cancel",id=waiter}).ok,"owner can cancel");
+                Check(Op(queue,b,"read-command",waiter).code=="invalid_state" &&
+                    queue.Handle(b,new Request{op="edit-command",id=waiter,revision=1,payload="late"}).code=="invalid_state",
+                    "finished commands stay purged and cannot be edited");
                 Check(queue.Handle(admin,new Request {op="resume"}).ok,"admin can resume");
                 Check(queue.Handle(a,new Request {op="get",id="does-not-exist"}).code=="not_found","invalid id handling");
                 Check(queue.Handle(a,new Request {op="submit",name=new string('a',81),payload="x"}).code=="invalid","title length limit");

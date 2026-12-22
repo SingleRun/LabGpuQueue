@@ -83,7 +83,7 @@ namespace LabQueue
         }
         static async Task Fill(string name,string value)
         {
-            await Js("(()=>{const el=document.querySelector('input[name="+name+"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,"+
+            await Js("(()=>{const el=document.querySelector('input[name="+name+"],textarea[name="+name+"]');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,"+
                 json.Serialize(value)+");el.dispatchEvent(new Event('input',{bubbles:true}));})()");
             await Task.Delay(80);
         }
@@ -216,6 +216,30 @@ namespace LabQueue
                 Check(job.mine && job.kind==(manual?"manual":"command"),"submit "+job.kind+" from React to the same queue");
                 Check(job.notify.ready && job.notify.cancelled==manual && !job.notify.failure && !job.notify.success && !job.notify.timeout,
                     "CLI matches the individual reminder choices submitted from React");
+                await Click("[data-menu='"+job.id+"']");
+                if(manual){
+                    Check(await Js("!document.querySelector('.menu [data-action=edit-command]')")=="true",
+                        "manual tasks have no command editor");
+                    await Js("window.dispatchEvent(new Event('resize'))");
+                }else{
+                    await Click(".menu [data-action=edit-command]");
+                    await Wait("document.querySelector('[name=editCommand]')?.value.toLowerCase().endsWith('whoami.exe')");
+                    Check(await Js("document.querySelector('dialog [type=submit]').disabled")=="true","original command is prefilled; unchanged save is disabled");
+                    await Fill("editCommand","whoami.exe /user");
+                    Cli("edit "+job.id+" --revision 0 -- whoami.exe /groups");
+                    await Click("dialog [type=submit]");
+                    await Wait("document.querySelector('dialog [role=alert]')?.innerText.includes('其他窗口')");
+                    Check(await Js("document.querySelector('[name=editCommand]').value==='whoami.exe /user'")=="true",
+                        "concurrent CLI edits cannot silently overwrite the desktop draft");
+                    await TextButton("dialog button","重新加载原命令");
+                    await Wait("document.querySelector('[name=editCommand]')?.value.endsWith(' /groups')");
+                    await Fill("editCommand","whoami.exe /user");
+                    await Click("dialog [type=submit]");
+                    await Wait("!document.querySelector('dialog')");
+                    var updated=Cli("command "+job.id);
+                    Check(updated.revision==2 && updated.command.Last()=="/user" && updated.task.position==job.position &&
+                        updated.task.showTerminal==false && updated.task.notify.ready,"desktop saves a command in place, preserving queue position, terminal and email settings");
+                }
                 Cli("cancel "+job.id);
                 await Click(".refresh");
                 await Wait("!document.querySelector('[data-job]')");

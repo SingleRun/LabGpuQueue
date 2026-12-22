@@ -11,7 +11,7 @@ namespace LabQueue
 {
     internal static class Submitter
     {
-        static string Resolve(string file,string cwd)
+        static string Resolve(string file,string cwd,string savedPath=null)
         {
             if(String.IsNullOrWhiteSpace(file) || file.IndexOf('"')>=0)
                 throw new Problem("bad_command","请指定可执行文件。");
@@ -21,7 +21,7 @@ namespace LabQueue
             {
                 paths.Add(Environment.SystemDirectory);
                 paths.Add(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
-                paths.AddRange((Environment.GetEnvironmentVariable("PATH")??"").Split(';'));
+                paths.AddRange((savedPath??Environment.GetEnvironmentVariable("PATH")??"").Split(';'));
             }
             foreach(string root in paths)
             {
@@ -65,9 +65,46 @@ namespace LabQueue
                 env[key]=value;
             }
             var spec=new Spec {file=file,cwd=cwd,args=cmd.Skip(1).ToArray(),env=env};
-            if(spec.args.Sum(a=>Native.Quote(a).Length+1)+file.Length>32000)
-                throw new Problem("too_large","命令行过长。请使用配置文件。");
+            CheckLength(spec);
             return Wire.Call(new Request {op="submit",name=name.Trim(),payload=Common.Seal(spec),showTerminal=showTerminal,minutes=minutes,notify=notify});
+        }
+        static void CheckLength(Spec spec)
+        {
+            if(spec.args.Sum(a=>Native.Quote(a).Length+1)+spec.file.Length>32000)
+                throw new Problem("too_large","命令行过长。请使用配置文件。");
+        }
+        static string DisplayArg(string arg)
+        {
+            return arg.Length==0 || arg.Any(Char.IsWhiteSpace) || arg.Contains("\"")?Native.Quote(arg):arg;
+        }
+        // The service only handles ciphertext. Keep the original working directory and
+        // environment, even when the editor is a different client from the submitter.
+        public static Reply Command(string id,string[] replacement=null,int? revision=null)
+        {
+            if(!Common.ValidId(id))throw new Problem("bad_id","请指定有效任务编号。");
+            if(replacement!=null && (replacement.Length==0 || replacement.Any(s=>s==null || s.IndexOf('\0')>=0)))
+                throw new Problem("invalid","请填写完整的实验命令。");
+            var result=Wire.Query("read-command",id);
+            if(!result.ok)return result;
+            if(revision.HasValue && revision!=result.revision)
+                return Reply.Fail("conflict","命令已在其他窗口或客户端修改。请重新读取后再编辑。");
+            Spec spec;
+            try {spec=Common.Open(result.payload);}
+            catch(Exception){return Reply.Fail("unreadable","当前 Windows 账号无法读取原命令，任务未修改。");}
+            result.payload=null;
+            if(replacement==null)
+            {
+                result.cwd=spec.cwd;
+                result.command=new[]{spec.file}.Concat(spec.args).ToArray();
+                result.commandLine=String.Join(" ",result.command.Select(DisplayArg));
+                return result;
+            }
+            if(!Directory.Exists(spec.cwd))throw new Problem("bad_directory","原工作目录不存在或不可访问。");
+            var path=spec.env.FirstOrDefault(p=>String.Equals(p.Key,"PATH",StringComparison.OrdinalIgnoreCase)).Value;
+            spec.file=Resolve(replacement[0],spec.cwd,path);
+            spec.args=replacement.Skip(1).ToArray();
+            CheckLength(spec);
+            return Wire.Call(new Request{op="edit-command",id=id,revision=result.revision,payload=Common.Seal(spec)});
         }
     }
 

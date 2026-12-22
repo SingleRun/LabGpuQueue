@@ -24,7 +24,7 @@ async def main():
     for mode in ["auto", "legacy"]:
         async with Client(params, mode=mode, read_timeout_seconds=10) as client:
             listed = await client.list_tools()
-            assert len(listed.tools) == 10
+            assert len(listed.tools) == 12
 
             async def call(tool, **args):
                 reply = await client.call_tool(tool, args)
@@ -43,7 +43,7 @@ async def main():
             result = await call("gpu_manage", action="finish", id=jid)
             assert result["task"]["status"] == "released"
             assert (await call("gpu_wait", id=jid, until="finished"))["finished"]
-            print("PASS  SDK", mode, client.protocol_version, "10 tools, monitor/submit/wait/start/finish/release")
+            print("PASS  SDK", mode, client.protocol_version, "12 tools, monitor/submit/wait/start/finish/release")
             if mode == "auto":
                 proc = next(p for p in psutil.Process().children(recursive=True) if p.name().lower() == "gpuq.exe")
                 ts = time.monotonic()

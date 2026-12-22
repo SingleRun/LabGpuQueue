@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode,type FormEvent} from 'react'
 import {AlertTriangle,Check,ChevronDown,Copy,FolderOpen,Info,Link2,Monitor,RefreshCw,SquareTerminal,X} from 'lucide-react'
-import {bindable,inSlot,keyOf,modeLabel,processKind,time,type Job,type ProcessInfo,type Snapshot,type Response} from './model'
+import {bindable,editableCommand,inSlot,keyOf,modeLabel,processKind,time,type Job,type ProcessInfo,type Snapshot,type Response} from './model'
 import {Actions,JobTime,Status,type Action} from './Jobs'
 import {call,refresh} from './bridge'
 import {WindowStrip} from './WindowFrame'
@@ -102,6 +102,51 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
       {(mailError||error)&&<div role="alert" className="form-error">{mailError||error}</div>}
       <div className="modal-actions">
         <button type="submit" className="btn primary" disabled={busy||!canSend}>{busy?'提交中…':mode==='adopt'?'确认认领':'提交排队'}</button></div>
+    </form>
+  </Modal>
+}
+
+export function EditCommand({job,current,close,done}:{job:Job;current?:Job;close:()=>void;done:()=>void}){
+  const [original,setOriginal]=useState<{cwd:string;line:string;revision:number}>()
+  const [line,setLine]=useState('')
+  const [error,fail]=useState('')
+  const [busy,lock]=useState(false)
+  const [attempt,reload]=useState(0)
+  const canEdit=!!current&&editableCommand(current)
+  useEffect(()=>{
+    let live=true
+    call('read-command',{id:job.id}).then(r=>{
+      if(!live)return
+      if(!r.commandLine||!r.cwd||r.revision==null)throw new Error('请完整更新调度服务后再修改命令。')
+      setOriginal({cwd:r.cwd,line:r.commandLine,revision:r.revision})
+      setLine(r.commandLine)
+    }).catch(e=>{if(live)fail(e.message)})
+    return ()=>{live=false}
+  },[job.id,attempt])
+  const enabled=canEdit&&!!original&&!!line.trim()&&line!==original.line&&!busy
+  async function save(e:FormEvent){
+    e.preventDefault()
+    if(!enabled||!original)return
+    lock(true);fail('')
+    try{
+      await call('edit-command',{id:job.id,revision:original.revision,command:line})
+      done()
+    }catch(e){fail((e as Error).message);lock(false);refresh()}
+  }
+  return <Modal title="修改命令" close={close} locked={busy} explicitClose>
+    <form onSubmit={save} autoComplete="off" className="submit-form">
+      <div className="detail-heading"><strong>{job.name}</strong>{current&&<Status job={current}/>}</div>
+      {original?<><label className="field">工作目录<input readOnly value={original.cwd} title={original.cwd}/></label>
+        <label className="field">实验命令<textarea name="editCommand" className="mono" value={line}
+          autoFocus required spellCheck={false} readOnly={!canEdit||busy} onChange={e=>{setLine(e.target.value);fail('')}}/></label>
+        <div className="helper"><Info/>保存后保留原排位和其他设置。编辑期间仍会正常派发，请在实验开始前保存。</div>
+      </>:!error&&canEdit&&<p className="muted">正在读取你的实验命令…</p>}
+      {(!canEdit||error)&&<div role="alert" className="form-error">{!canEdit?'实验已离开候排队列，无法再修改命令。':error}</div>}
+      <div className="modal-actions">
+        {error&&canEdit&&<button type="button" className="link" onClick={()=>{setOriginal(undefined);fail('');reload(x=>x+1)}}>重新加载原命令</button>}
+        <button type="button" className="btn" disabled={busy} onClick={close}>取消</button>
+        <button type="submit" className="btn primary" disabled={!enabled}>{busy?'保存中…':'保存修改'}</button>
+      </div>
     </form>
   </Modal>
 }

@@ -17,6 +17,7 @@ namespace LabQueue
     {
         public string op,id,command,cwd,name,instance,kind;
         public int minutes,pid,seq,year,sidebar;
+        public int? revision;
         public bool showTerminal=true;
         public MailSelection notify;
         public string address,mailSecret,verification;
@@ -263,6 +264,10 @@ namespace LabQueue
                     if(a.kind=="manual")return Wire.Call(new Request{op="submit",kind="manual",name=a.name,minutes=a.minutes,notify=a.notify});
                     if(a.kind!="command")return Reply.Fail("invalid","请选择启动方式。");
                     return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify,a.showTerminal);
+                case "read-command":return Submitter.Command(a.id);
+                case "edit-command":
+                    if(!a.revision.HasValue)return Reply.Fail("invalid","请先读取原命令。");
+                    return Submitter.Command(a.id,Native.Split(a.command),a.revision);
                 case "adopt":
                     return Wire.Call(new Request{op="adopt",pid=a.pid,instance=a.instance,id=a.id,
                         name=a.id==null?a.name:null,minutes=a.id==null?a.minutes:0,notify=a.id==null?a.notify:null});
@@ -325,7 +330,7 @@ namespace LabQueue
             }
             Reply reply;
             bool kernels=a.op=="exportKernels";
-            bool change=a.op!="logs" && a.op!="copy" && a.op!="copy-guide" && a.op!="browse" && a.op!="exportGpu" && !kernels;
+            bool change=a.op!="read-command" && a.op!="logs" && a.op!="copy" && a.op!="copy-guide" && a.op!="browse" && a.op!="exportGpu" && !kernels;
             if(change && editing){Post(new {type="reply",seq=a.seq,data=Reply.Fail("busy","上一个操作正在处理。")});return;}
             if(change)editing=true;
             try

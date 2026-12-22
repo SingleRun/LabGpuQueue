@@ -94,8 +94,12 @@ try {
     $released=Invoke-TestQueue wait $mid --timeout 3
     Assert-QueueTest ($released.task.status -eq 'released' -and !$released.task.exitCode) 'release completes wait without forging an experiment exit code'
     $null=Invoke-TestQueue pause
-    $a=Invoke-TestQueue submit --no-terminal --name '暂停再启动' --finish-events 'failed,timed_out' --cwd $PSScriptRoot --env 'GPUQ_HELLO=测试值' '--' $python $fixture echo 'a b'
+    $a=Invoke-TestQueue submit --no-terminal --name '暂停再启动' --finish-events 'failed,timed_out' --cwd $PSScriptRoot --env 'GPUQ_HELLO=测试值' '--' $python $fixture echo 'before'
     $id=$a.task.id
+    $original=Invoke-TestQueue command $id
+    Assert-QueueTest ($original.revision -eq 0 -and $original.cwd -eq $PSScriptRoot -and $original.command[-1] -eq 'before' -and !$original.payload) 'CLI reads the original command without sharing the environment'
+    $edited=Invoke-TestQueue edit $id --revision 0 '--' $python $fixture echo 'a b'
+    Assert-QueueTest ($edited.revision -eq 1 -and $edited.task.id -eq $id -and $edited.task.position -eq $a.task.position -and !$edited.command) 'CLI changes only the queued command and preserves ID and position'
     $dup=& $q --demo submit --json --name duplicate '--' $python -V | ConvertFrom-Json
     Assert-QueueTest ($LASTEXITCODE -eq 3 -and $dup.code -eq 'already_queued' -and $dup.task.id -eq $id) 'IPC duplicate rejection includes existing ID'
     $wait=& $q --demo wait $id --timeout 1 --json | ConvertFrom-Json

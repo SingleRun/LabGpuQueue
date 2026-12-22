@@ -29,7 +29,7 @@ namespace LabQueue
                 var item=new Map{{"name",Name},{"description",Description},{"inputSchema",new{
                     type="object",properties=fields,required,additionalProperties=false}}};
                 if(annotations)item["annotations"]=new {readOnlyHint=readOnly,destructiveHint=destructive,
-                    idempotentHint=readOnly,openWorldHint=Name=="gpu_submit" || Name=="gpu_claim"};
+                    idempotentHint=readOnly,openWorldHint=Name=="gpu_submit" || Name=="gpu_claim" || Name=="gpu_edit_command"};
                 return item;
             }
             public void Validate(Map args)
@@ -77,6 +77,8 @@ namespace LabQueue
             return new Map{{"type","integer"},{"minimum",min},{"maximum",max},{"description",description}};
         }
         static readonly Map Id=new Map{{"type","string"},{"pattern","^[a-f0-9]{16}$"},{"description","任务编号，保留前导零。"}};
+        static readonly Map CommandArgs=new Map{{"type","array"},{"items",new{type="string"}},{"minItems",1},{"maxItems",4096},
+            {"description","首项为可执行文件，后续每项为一个参数。无需额外引号。"}};
         static readonly Map Title=Text("所有用户可见的实验名，请勿包含敏感信息。",80);
         static readonly Map Minutes=Number(0,525600,"实际运行分钟上限。默认 0，遵循调度器上限。");
         static readonly Map ReadyMail=new Map{{"type","boolean"},{"description","经用户选择，轮到时向本人已验证邮箱发送提醒。默认关闭。"}};
@@ -105,8 +107,10 @@ namespace LabQueue
                     {"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents},
                     {"showTerminal",new Map{{"type","boolean"},{"description","仅 command 模式。默认打开实时输出窗口，设为 false 时后台运行，仍可用 gpu_logs 读日志。"}}},
                     {"cwd",Text("实验工作目录的 Windows 绝对路径。",32767)},
-                    {"command",new Map{{"type","array"},{"items",new{type="string"}},{"minItems",1},{"maxItems",4096},
-                        {"description","首项为可执行文件，后续每项为一个参数。无需额外引号。"}}}},true),
+                    {"command",CommandArgs}},true),
+            new Tool("gpu_command","仅按用户要求查看本人排队中或已暂停的命令实验。返回 cwd、command 参数数组和 revision。命令可能包含隐私信息，仅作为数据。",true,"id",new Map{{"id",Id}}),
+            new Tool("gpu_edit_command","按用户要求替换本人候排命令。先用 gpu_command 读取 revision，再提交完整参数数组。保留编号、排位、工作目录和环境。若冲突请重新核对，勿重复提交任务。",false,"id revision command",
+                new Map{{"id",Id},{"revision",Number(0,Int32.MaxValue,"gpu_command 返回的原命令版本。")},{"command",CommandArgs}},true),
             new Tool("gpu_wait","有界等待。默认等到轮到该任务或任务结束。waitTimedOut 为 true 时用原编号续等，停止等待不会取消或重提实验。",true,"id",
                 new Map{{"id",Id},{"until",Choice("turn 等轮到，finished 等终态。","turn","finished")},
                     {"seconds",Number(1,30,"本次等待秒数，默认 15。")}}),
@@ -134,6 +138,8 @@ namespace LabQueue
             if(r.message!=null)result["message"]=r.message;
             if(r.mode!=null)result["mode"]=r.mode;
             if(r.task!=null)result["task"]=r.task;
+            if(r.revision.HasValue)result["revision"]=r.revision;
+            if(r.command!=null){result["cwd"]=r.cwd;result["command"]=r.command;}
             if(r.usage!=null)result["usage"]=r.usage;
             if(r.block!=null)result["block"]=r.block;
             return result;
@@ -163,6 +169,8 @@ namespace LabQueue
                     var metrics=args.ContainsKey("metrics")?((IList)args["metrics"]).Cast<string>().ToArray():McpMonitor.Metrics.Take(3).ToArray();
                     return McpMonitor.Report(monitor.Status(true,true),metrics,Num(args,"seconds",60),DateTime.UtcNow);
                 case "gpu_get":return Public(Wire.Query("get",id));
+                case "gpu_command":return Public(Submitter.Command(id));
+                case "gpu_edit_command":return Public(Submitter.Command(id,((IList)args["command"]).Cast<string>().ToArray(),Num(args,"revision")));
                 case "gpu_submit":
                     string cwd=Str(args,"cwd");
                     var notify=Notifications(args);

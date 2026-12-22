@@ -44,13 +44,14 @@ export type Snapshot = {
   manualGraceMinutes:number; maxMinutes:number;mail?:MailView|null
 }
 export type Init = {type:'init'; usageFirst:boolean; machine:string; cwd:string; user:string; demo:boolean; mcpPath?:string|null; installed?:boolean;version?:string;draft?:string}
-export type Response = {ok:boolean; message?:string; code?:string; task?:Job; log?:string; mail?:MailView;update?:UpdateView}
+export type Response = {ok:boolean; cwd?:string; commandLine?:string; revision?:number; message?:string; code?:string; task?:Job; log?:string; mail?:MailView;update?:UpdateView}
 export type Meter = {type:'meter';uuid:string;at:string;load:number}
 export type Packet = Init|Meter|{type:'openUsage'}|{type:'prepareUpdate'}|{type:'window';maximized:boolean;nativeDrag:boolean}|{type:'heartbeat'}|{type:'snapshot';data:Snapshot & Response;year?:number;history?:boolean;backfill?:TrendPoint[]|null}|{type:'reply';seq:number;data:Response}
 export type Page = 'queue'|'history'|'outside'|'usage'|'monitor'|'performance'|'updates'|'agent'
 export const waiting=(j:Job)=>j.status==='queued'||j.status==='held'
 export const inSlot=(j:Job)=>j.status==='running'||j.status==='ready'
 export const active=(j:Job)=>waiting(j)||inSlot(j)
+export const editableCommand=(j:Job)=>j.mine&&j.kind==='command'&&waiting(j)
 export const bindable=(j:Job)=>j.mine && j.kind==='manual' && !j.pid && (inSlot(j)||j.status==='queued')
 export const modeLabel=(j:Job)=>j.kind!=='manual'?'命令执行':j.pid?(waiting(j)?'等待认领':'已认领'):'自行启动'
 export const shortName=(s:string)=>s?.split('\\').pop()||'未知'
