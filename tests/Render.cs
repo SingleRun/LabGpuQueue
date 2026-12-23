@@ -43,6 +43,21 @@ namespace LabQueue
             }
             Console.WriteLine("Captured "+file+" "+await Js("[innerWidth,innerHeight,document.querySelector('main').scrollWidth,document.querySelector('main').clientWidth]"));
         }
+        static async Task CheckCommandLayout(string file)
+        {
+            await Save(file);
+            Check(await Js(@"(()=>{
+                const d=document.querySelector('dialog'),cmd=d.querySelector('.command-details div:last-child code'),
+                    log=d.querySelector('pre'),actions=d.querySelector('.detail-actions'),body=d.querySelector('.detail-body');
+                const logTop=log.scrollTop,bodyTop=body.scrollTop;
+                cmd.scrollTop=cmd.scrollHeight;
+                return cmd.scrollTop>0 && cmd.scrollWidth<=cmd.clientWidth+1 && log.scrollTop===logTop &&
+                    body.scrollTop===bodyTop && log.clientHeight>=105 && log.scrollHeight>log.clientHeight &&
+                    log.getBoundingClientRect().bottom<=actions.getBoundingClientRect().top &&
+                    actions.getBoundingClientRect().bottom<=d.getBoundingClientRect().bottom &&
+                    d.getBoundingClientRect().bottom<=innerHeight && d.scrollWidth<=d.clientWidth+1;
+            })()")=="true",file+" scrolls a long command independently with the personal log and actions in view");
+        }
         static async Task Render(string output)
         {
             directory=Directory.CreateDirectory(output).FullName;
@@ -216,16 +231,22 @@ namespace LabQueue
             await Show(r);
             await Save("warning");
             var person=r.tasks[1];
-            person.mine=true;r.tasks[0].mine=false;
+            await Click("[data-job='"+person.id+"'] .job-name");
+            Check(await Js("!document.querySelector('.command-details,dialog pre') && document.querySelector('dialog').innerText.includes('仅提交者可见')")=="true",
+                "even an administrator viewing another user's details sees neither the private command nor the log");
+            await Click("dialog .modal-head button");
+            person.mine=true;person.commandRevision=0;r.tasks[0].mine=false;
             r.user=person.user;r.admin=false;r.gpu.outside.Clear();
             await Show(r);
+            string commandText=@"D:\Anaconda3\python.exe train.py --imgsz 640 --epochs 50";
+            string commandLog="实验尚未开始。";
             EventHandler<CoreWebView2WebMessageReceivedEventArgs> commandPreview=(sender,args)=>{
                 var packet=json.Deserialize<DesktopAction>(args.WebMessageAsJson);
                 if(packet.id!=person.id)return;
                 Reply data;
-                if(packet.op=="logs")data=new Reply{log="实验尚未开始。"};
+                if(packet.op=="logs")data=new Reply{log=commandLog};
                 else if(packet.op=="read-command")data=new Reply{revision=0,cwd=@"D:\Experiments\vision",
-                    commandLine=@"D:\Anaconda3\python.exe train.py --imgsz 640 --epochs 50"};
+                    commandLine=commandText};
                 else return;
                 Core.PostWebMessageAsJson(json.Serialize(new {type="reply",seq=packet.seq,data=data}));
             };
@@ -234,8 +255,30 @@ namespace LabQueue
                 await Click("[data-job='"+person.id+"'] .job-name");
                 await WaitFor(".detail-actions [data-action=edit-command]");
                 await Wait("document.querySelector('dialog pre')?.innerText.includes('实验尚未开始')");
+                await WaitFor("dl.command-details");
                 await Save("edit-details");
                 await Click("dialog .modal-head button");
+                string originalCommand=commandText;
+                commandText+=@" --data-root D:\Datasets\vision --batch-size 16 --num-workers 8 --device cuda:0 --use-amp"+
+                    String.Concat(Enumerable.Range(1,18).Select(i=>" --dataset-"+i+@" data\validation\images_"+i+".json"))+
+                    " --output-dir outputs/run_03 --seed 42";
+                commandLog=String.Join("\n",Enumerable.Range(1,40).Select(i=>"验证进度  "+i+" / 40"));
+                await Click("[data-job='"+person.id+"'] .job-name");
+                await Wait("document.querySelector('dialog pre')?.innerText.includes('40 / 40') && document.querySelector('dl.command-details')");
+                await CheckCommandLayout("command-long");
+                form.Size=form.MinimumSize;
+                await CheckCommandLayout("command-long-small");
+                await Js("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copied=text}}})");
+                await Click("[aria-label=复制实验命令]");
+                Check(await Js("window.copied==="+json.Serialize(commandText))=="true","copy includes the entire command beyond the visible rows");
+                await Js("navigator.clipboard.writeText=async()=>{throw new Error('denied')}");
+                await Click("[aria-label=复制工作目录]");
+                Check(await Js("window.getSelection().toString()==="+json.Serialize(@"D:\Experiments\vision"))=="true",
+                    "when clipboard access is unavailable the complete working directory is selected");
+                await Js("delete navigator.clipboard;delete window.copied");
+                form.ClientSize=normalSize;
+                await Click("dialog .modal-head button");
+                commandText=originalCommand;
                 await Click("[data-menu='"+person.id+"']");
                 await WaitFor(".menu [data-action=edit-command]");
                 await Save("waiting");

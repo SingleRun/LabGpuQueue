@@ -80,7 +80,7 @@ namespace LabQueue
                     queue.Handle(admin,new Request{op="edit-command",id=first,revision=0,payload="overwrite"}).code=="denied",
                     "other users including administrators cannot read or edit a queued command");
                 var orig=Op(queue,a,"read-command",first);
-                Check(orig.payload=="private-data" && orig.revision==0 &&
+                Check(orig.payload=="private-data" && orig.revision==0 && orig.task.commandRevision==0 && status.tasks[0].commandRevision==null &&
                     !Common.Json(Op(queue,a,"get",first)).Contains("private-data"),"command access requires an explicit owner request");
                 Check(queue.Handle(a,new Request{op="edit-command",id=first,revision=0,payload=""}).code=="invalid" &&
                     queue.Handle(a,new Request{op="edit-command",id=first,payload="missing revision"}).code=="invalid" &&
@@ -91,13 +91,18 @@ namespace LabQueue
                     new Request{op="edit-command",id=first,revision=0,payload="edit-"+i}));
                 var saved=changes.Single(x=>x.ok);
                 Check(changes.Count(x=>x.code=="conflict")==9 && saved.task.id==first && saved.task.position==j.position &&
-                    saved.task.submittedAt==j.submittedAt && saved.task.timeLimitMinutes==j.timeLimitMinutes && saved.revision==1 &&
+                    saved.task.submittedAt==j.submittedAt && saved.task.timeLimitMinutes==j.timeLimitMinutes && saved.revision==1 && saved.task.commandRevision==1 &&
                     saved.payload==null && Op(queue,a,"read-command",first).payload=="edit-"+Array.IndexOf(changes,saved),
                     "concurrent editors preserve the original slot and only one save wins");
                 var running=queue.Waiting()[0]; running.status="running"; running.startedAt=Common.Now(); queue.state.lastSid=a.Sid;
-                Check(Op(queue,a,"read-command",first).code=="invalid_state" &&
-                    queue.Handle(a,new Request{op="edit-command",id=first,revision=1,payload="late"}).code=="invalid_state",
-                    "dispatch between reading and saving prevents a late edit");
+                var live=Op(queue,a,"read-command",first);
+                Check(live.ok && live.payload==running.payload && live.revision==1 && live.task.commandRevision==1 &&
+                    live.task.commandRunning && !live.task.canEditCommand &&
+                    Op(queue,b,"read-command",first).code=="denied" && Op(queue,admin,"read-command",first).code=="denied" &&
+                    Op(queue,admin,"get",first).task.commandRevision==null,
+                    "only the owner may inspect a running command and its revision");
+                Check(queue.Handle(a,new Request{op="edit-command",id=first,revision=1,payload="late"}).code=="invalid_state" &&
+                    running.payload==live.payload,"dispatch between reading and saving prevents a late edit");
                 Check(queue.Handle(a,Add("a2")).ok,"one running and one waiting allowed");
                 Check(queue.Handle(a,Add("a3")).code=="already_queued","second waiting task rejected while running");
                 waiter=queue.Handle(b,Add("b1")).task.id;queue.Handle(c,Add("c1"));
@@ -122,7 +127,7 @@ namespace LabQueue
                 Check(Op(queue,b,"read-command",waiter).revision==1 && Op(queue,b,"read-command",waiter).payload=="revised",
                     "the command version and replacement survive a scheduler restart");
                 Check(queue.Handle(b,new Request {op="cancel",id=waiter}).ok,"owner can cancel");
-                Check(Op(queue,b,"read-command",waiter).code=="invalid_state" &&
+                Check(Op(queue,b,"read-command",waiter).code=="invalid_state" && Op(queue,b,"get",waiter).task.commandRevision==null &&
                     queue.Handle(b,new Request{op="edit-command",id=waiter,revision=1,payload="late"}).code=="invalid_state",
                     "finished commands stay purged and cannot be edited");
                 Check(queue.Handle(admin,new Request {op="resume"}).ok,"admin can resume");

@@ -218,6 +218,10 @@ namespace LabQueue
             var task=Cli("submit --manual --name \"CLI 同步测试\"").task;
             string row="[data-job='"+task.id+"']";
             await WaitFor(row+"[data-status=queued]");
+            await Click(row+" .job-name");
+            Check(await Js("!document.querySelector('.command-details,dialog pre')")=="true",
+                "manual task details omit command and log controls");
+            await Click("dialog .modal-head button");
             Check(await Js("document.querySelector('[data-action=submit]').disabled")=="true","CLI submission appears automatically and uses the waiting quota");
             await Click(row+" [data-menu]");
             await Js("window.dispatchEvent(new Event('resize'))");
@@ -263,11 +267,29 @@ namespace LabQueue
             await Wait("!document.querySelector('[data-job]') && !document.querySelector('dialog')");
             Check(Cli("get "+task.id).task.status=="cancelled","desktop cancellation reaches the scheduler");
             var sleeping=Cli("submit --name debug-confirmation --no-terminal -- powershell.exe -NoProfile -NonInteractive -Command Start-Sleep -Seconds 60").task;
+            await Click("[data-job='"+sleeping.id+"'] .job-name");
+            await WaitFor("dl.command-details");
+            var initial=Cli("command "+sleeping.id);
+            Check(await Js("Array.from(document.querySelectorAll('.command-details code'),el=>el.textContent).join('\\n')==="+
+                json.Serialize(initial.cwd+"\n"+initial.commandLine))=="true",
+                "desktop details match the working directory and command returned by the CLI");
+            Cli("edit "+sleeping.id+" --revision 0 -- powershell.exe -NoProfile -NonInteractive -Command Start-Sleep -Seconds 61");
+            await Wait("document.querySelector('.command-details div:last-child code')?.textContent.endsWith('-Seconds 61')");
+            Check(true,"an open details window follows command changes from another client");
             Cli("resume");
             Cli("wait "+sleeping.id+" --turn --timeout 8");
             Cli("pause");
-            await Click(".refresh");
-            await WaitFor("[data-status=running]");
+            await WaitFor("dialog .badge.running");
+            Check(await Js("!!document.querySelector('dl.command-details') && !document.querySelector('dialog [data-action=edit-command]')")=="true",
+                "dispatch keeps the command visible and removes editing");
+            await Click("dialog .modal-head button");
+            await Click("[data-job='"+sleeping.id+"'] .job-name");
+            await WaitFor("dl.command-details");
+            var runningCommand=Cli("command "+sleeping.id);
+            Check(runningCommand.task.commandRunning && !runningCommand.task.canEditCommand && runningCommand.revision==1 &&
+                await Js("document.querySelector('.command-details div:last-child code').textContent==="+json.Serialize(runningCommand.commandLine))=="true",
+                "reopening a running command reads the final arguments in both clients");
+            await Click("dialog .modal-head button");
             await Click("[data-menu='"+sleeping.id+"']");
             await Click(".menu [data-action=pause-task]");
             await Wait("document.querySelector('.confirm')?.innerText.includes('未保存的训练进度可能丢失')");
@@ -366,7 +388,17 @@ namespace LabQueue
                     Check(updated.revision==2 && updated.command.Last()=="/user" && updated.task.position==job.position &&
                         updated.task.showTerminal==false && updated.task.notify.ready,"desktop saves a command in place, preserving queue position, terminal and email settings");
                 }
+                if(!manual){
+                    await Click("[data-job='"+job.id+"'] .job-name");
+                    await WaitFor("dl.command-details");
+                }
                 Cli("cancel "+job.id);
+                if(!manual){
+                    await WaitFor("dialog .badge.cancelled");
+                    Check(await Js("!document.querySelector('.command-details') && !!document.querySelector('dialog pre')")=="true",
+                        "ending the task removes command details and retains the personal log");
+                    await Click("dialog .modal-head button");
+                }
                 await Click(".refresh");
                 await Wait("!document.querySelector('[data-job]')");
             }
@@ -375,7 +407,7 @@ namespace LabQueue
             await WaitFor("[data-status=cancelled]");
             await Click(".job-name");
             await WaitFor("dialog pre");
-            Check(true,"history opens the submitter's log viewer");
+            Check(await Js("!document.querySelector('.command-details')")=="true","history opens the submitter's log without the purged command");
             await Click(".modal-head button");
             await Click("[data-nav=queue]");
             await Click("header [data-window=minimize]");

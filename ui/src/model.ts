@@ -6,7 +6,7 @@ export type MailView={
 export type Job = {
   pauseOnTurn:boolean; pauseUntil:string|null; pauseExpired:boolean; attempt:number
   pauseMinutes:number; renewWindowMinutes:number; extensionCount:number; previousRunMs:number; runSince:string|null
-  commandRunning?:boolean; pauseCause?:'failed'|'timed_out'|'interrupted'|null
+  commandRunning?:boolean; commandRevision?:number|null; pauseCause?:'failed'|'timed_out'|'interrupted'|null
   showTerminal?:boolean|null
   claimActivity?:{available:boolean; observedSeconds:number; cpuPercent:number|null; gpuPercent:number|null; ioKBps:number|null}|null
   notify?:MailSelection|null;readyDelivery?:string|null;finishDelivery?:string|null

@@ -287,7 +287,12 @@ input::placeholder{color:var(--sub)}
 /* Native modal behavior with focus trapping and keyboard navigation */
 dialog{width:min(568px,calc(100vw - 48px));max-width:unset;max-height:calc(100vh - var(--toolbar-height) - 48px);padding:0;border-radius:21px;border:1px solid var(--line);color:var(--ink);background:var(--panel);box-shadow:0 18px 75px #0f1f4833,0 3px 12px #0b133712}
 dialog::backdrop{background:#101d3e45;backdrop-filter:blur(3px)}
-dialog.wide{width:min(742px,calc(100vw - 54px))}
+dialog.wide{
+  --detail-top:calc(var(--toolbar-height) / 2 + 26px);
+  --detail-height:calc(100vh - var(--detail-top) - 16px);
+  inset:var(--detail-top) 0 16px;
+  width:min(1000px,calc(100vw - 32px));max-height:var(--detail-height)
+}
 .modal{padding:23px 26px}
 .modal-head{justify-content:space-between;margin-bottom:4px}
 .modal-head h2{font-size:21px;font-weight:660}
@@ -327,11 +332,51 @@ input.mono,textarea.mono,pre{font-family:"Cascadia Mono",Consolas,"Microsoft YaH
 .details-grid>span{font-size:12px;color:var(--sub)}
 .details-grid b,.details-grid button{display:flex;justify-content:start;font-weight:500;color:var(--text);overflow-wrap:anywhere;margin-top:4px;font-size:13px}
 .details-grid button{color:var(--blue-ink)}.details-grid button svg{width:14px;height:14px}
+.command-details{margin:16px 0;padding:0 14px;background:color-mix(in srgb,var(--soft) 65%,var(--panel));border:1px solid var(--line);border-radius:12px;font-size:13px}
+.command-details.pending{display:flex;align-items:center;gap:6px;min-height:88px;color:var(--muted)}
+.command-details>div{display:grid;grid-template-columns:92px minmax(0,1fr);align-items:start;padding:12px 0;line-height:21px}
+.command-details>div+div{border-top:1px solid var(--line)}
+.command-details dt{display:flex;align-items:center;gap:7px;color:var(--muted);font-weight:500}
+.command-details dd{position:relative;display:flex;align-items:flex-start;gap:10px;margin:0;min-width:0}
+.command-details code{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;hyphens:none;text-wrap:balance;max-height:126px;overflow:auto;font:13px/21px "Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace;user-select:text}
+.command-details code span{white-space:nowrap}
+.command-details .icon{margin:-3.5px -5px -3.5px 0}
+.command-details [role=status]:not(:empty){position:absolute;right:29px;top:-3px;padding:3px 9px;border-radius:7px;box-shadow:var(--shadow);background:var(--tint);color:var(--blue-ink);font-size:12px}
+/* Keep the title, personal log and actions visible as the command grows. */
+.wide .modal{display:flex;flex-direction:column;max-height:calc(var(--detail-height) - 2px)}
+.wide .modal:has(.log-title){height:min(880px,calc(var(--detail-height) - 2px))}
+.wide :is(.modal-head,.log-title,.detail-actions){flex:none}
+.detail-body{min-height:0;overflow:auto;overflow-wrap:anywhere}
+.detail-body>:last-child{margin-bottom:0}
+.wide pre{flex:1 0 126px;min-height:0}
+@media(max-height:800px){
+  .wide .modal{padding-block:16px}
+  .wide .detail-heading{margin-top:8px}
+  .wide .details-grid{margin:13px 0;row-gap:9px}
+  .command-details{margin-top:12px}
+  .command-details>div{padding-block:8px}
+  .command-details code{max-height:105px}
+  .wide .log-title{margin:12px 0 6px}
+  .wide .detail-actions{margin-top:14px;padding-top:12px}
+}
+@media(max-height:710px){
+  .wide .modal{padding:10px 19px}
+  .wide .detail-heading{margin-top:5px}
+  .wide .details-grid{margin:8px 0;row-gap:6px}
+  .wide .details-grid>span{display:flex;align-items:baseline;gap:9px;white-space:nowrap}
+  .wide .details-grid :is(b,button){margin-top:0;white-space:normal}
+  .command-details{margin-top:8px}
+  .command-details>div{padding-block:6px}
+  .command-details code{max-height:63px}
+  .wide .log-title{margin:8px 0 4px}
+  .wide pre{flex-basis:106px;padding:8px 14px;line-height:1.5}
+  .wide .detail-actions{margin-top:8px;padding-top:8px}
+}
 .detail-actions{justify-content:start;gap:4px;flex-wrap:wrap}
 .detail-actions button:first-child,.detail-actions button:nth-child(2){display:none}
 .log-title{font-size:13px;font-weight:550;color:var(--text);margin:20px 0 8px;gap:6px}
 .log-title span{margin-left:auto;font-size:12px;color:var(--muted)}
-dialog pre{background:#161d2e;color:#d6e5fb;border-radius:12px;max-height:min(32vh,320px);min-height:132px;line-height:1.65;font-size:12px;overflow:auto;padding:16px;tab-size:4;margin:0}
+dialog pre{background:#161d2e;color:#d6e5fb;border-radius:12px;line-height:1.65;font-size:12px;overflow:auto;padding:16px;tab-size:4;margin:0}
 .toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);z-index:10;max-width:80vw;background:#17233cf5;color:#fff;box-shadow:0 6px 23px #11244922;overflow-wrap:anywhere}
 .toast>svg{color:#67ebc4}.toast.error>svg{color:#ffac95}.toast button{margin-left:8px}
 .spin{animation:spin .75s infinite linear}

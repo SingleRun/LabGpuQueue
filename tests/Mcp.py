@@ -104,7 +104,9 @@ if len(sys.argv) == 3:
         check(waiting["needsAttention"] and not waiting["finished"] and not waiting["waitTimedOut"] and
               live["commandRunning"] and live["pauseCause"] == "timed_out", "live timeout requires attention")
         c.tool("gpu_manage", "confirm_stop", id=jid, action="freeze")
-        c.tool("gpu_command", "invalid_state", id=jid)
+        over_limit = c.tool("gpu_command", id=jid)
+        check(over_limit["command"][-2:] == ["timeout", "continue"] and not over_limit["task"]["canEditCommand"],
+              "MCP can inspect the still-running command during the timeout countdown")
         c.tool("gpu_edit_command", "invalid_state", id=jid, revision=0, command=["whoami.exe"])
         c.tool("gpu_manage", "invalid_state", id=jid, action="resume-task", expectedCommandRunning=False)
         resumed = c.tool("gpu_manage", id=jid, action="resume-task", expectedCommandRunning=True)["task"]
@@ -245,6 +247,7 @@ with Session() as c:
     check(c.tool("gpu_status")["tasks"][0]["id"] == jid, "closing stdio during a wait leaves work available after reconnect")
     cli("resume")
     result = c.tool("gpu_wait", id=jid, until="finished", seconds=12)
+    c.tool("gpu_command", "invalid_state", id=jid)
     log = c.tool("gpu_logs", id=jid, lines=10)["log"]
     check(result["task"].get("terminalPid") is None and result["task"]["showTerminal"] is False, "MCP background command creates no viewer")
     check(result["finished"] and result["task"]["exitCode"] == 0 and "已修改 参数" in log and " / -1" in log,
@@ -259,6 +262,11 @@ with Session() as c:
     active = c.tool("gpu_submit", name="MCP 暂停确认", kind="command", cwd=str(work),
                     command=cmd[:2]+["tree"], showTerminal=False)["task"]["id"]
     c.tool("gpu_wait", id=active, until="turn", seconds=8)
+    live = c.tool("gpu_command", id=active)
+    check(live["command"][-1] == "tree" and Path(live["cwd"]) == work and live["task"]["commandRunning"]
+          and live["revision"] == live["task"]["commandRevision"] == 0 and not live["task"]["canEditCommand"]
+          and "env" not in live and "payload" not in live, "MCP returns a private, read-only view of a running command")
+    c.tool("gpu_edit_command", "invalid_state", id=active, revision=0, command=cmd)
     c.tool("gpu_manage", "confirm_stop", id=active, action="pause-task")
     check(c.tool("gpu_get", id=active)["task"]["status"] == "running",
           "MCP refuses to stop a running command without confirmation")

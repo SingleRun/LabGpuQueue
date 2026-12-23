@@ -5,6 +5,7 @@ import {Actions,JobTime,Status,type Action} from './Jobs'
 import {call,refresh} from './bridge'
 import {WindowStrip} from './WindowFrame'
 import {CommandInput,useCommandHistory} from './CommandInput'
+import {CommandDetails} from './CommandDetails'
 import {defaultMail,mailSelection,MailDelivery,MailOptions,MailSettings} from './Mail'
 
 const releaseRule='进程退出，或最近 60 秒的单核 CPU、GPU 和读写均值同时低于 5%、5% 和 100 KB/s 时，自动释放名额，不关闭程序。'
@@ -179,31 +180,42 @@ export function Details({job:j,admin,act,close}:{job:Job;admin:boolean;act:Actio
   },[j.id,j.status,j.commandRunning,readable])
   const follow=useRef(true)
   useEffect(()=>{const el=viewer.current;if(el&&follow.current)el.scrollTop=el.scrollHeight},[log])
+  useEffect(()=>{
+    const el=viewer.current
+    if(!el)return
+    // A change in the available log height must not hide the latest output.
+    const observer=new ResizeObserver(()=>{if(follow.current)el.scrollTop=el.scrollHeight})
+    observer.observe(el)
+    return ()=>observer.disconnect()
+  },[readable])
   return <Modal title="实验详情" wide close={close}>
-    <div className="detail-heading"><strong>{j.name}</strong><Status job={j}/></div>
-    <div className="details-grid">
-      <span>提交者<b>{j.user}</b></span><span>启动方式<b>{modeLabel(j)} {j.pid&&' · PID '+j.pid}</b></span>
-      <span>任务编号<button onClick={()=>{act('copy',j);setCopied(true)}}>{j.id}{copied?<Check/>:<Copy/>}</button></span>
-      <span>提交时间<b>{time(j.submittedAt,true)}</b></span>
-      <span>{j.status==='paused'?'名额保留至':j.status==='ready'?'请在此时间前启动':'开始时间'}<b>{time(j.pauseUntil||j.readyUntil||j.startedAt,true)}</b></span>
-      <span>运行时长<b><JobTime job={j}/>{j.exitCode!=null?' · 退出码 '+j.exitCode:''}</b></span>
+    <div className="detail-body">
+      <div className="detail-heading"><strong>{j.name}</strong><Status job={j}/></div>
+      <div className="details-grid">
+        <span>提交者<b>{j.user}</b></span><span>启动方式<b>{modeLabel(j)} {j.pid&&' · PID '+j.pid}</b></span>
+        <span>任务编号<button onClick={()=>{act('copy',j);setCopied(true)}}>{j.id}{copied?<Check/>:<Copy/>}</button></span>
+        <span>提交时间<b>{time(j.submittedAt,true)}</b></span>
+        <span>{j.status==='paused'?'名额保留至':j.status==='ready'?'请在此时间前启动':'开始时间'}<b>{time(j.pauseUntil||j.readyUntil||j.startedAt,true)}</b></span>
+        <span>运行时长<b><JobTime job={j}/>{j.exitCode!=null?' · 退出码 '+j.exitCode:''}</b></span>
+      </div>
+      {j.claimActivity&&<div className="instruction" data-claim-activity>
+        <strong>{!j.claimActivity.available?'等待进程计数器，暂不判断空闲':j.claimActivity.observedSeconds<60?
+          '空闲检测 · 已采样 '+j.claimActivity.observedSeconds+' / 60 秒':'最近 60 秒进程均值'}</strong>
+        {j.claimActivity.observedSeconds===60&&<section className="details-grid">
+          <span>单核 CPU<b>{j.claimActivity.cpuPercent}%</b></span>
+          <span>GPU<b>{j.claimActivity.gpuPercent}%</b></span>
+          <span>读写合计<b>{j.claimActivity.ioKBps} KB/s</b></span>
+        </section>}
+        <p className="muted">{releaseRule}</p>
+      </div>}
+      {j.kind==='command'&&inSlot(j)&&<p className="muted">最长运行时间　{j.timeLimitMinutes?j.timeLimitMinutes+' 分钟':'0 分钟（无上限）'}</p>}
+      {j.reason&&<p className="muted">{j.reason}</p>}
+      <MailDelivery job={j}/>
+      {readable&&(j.commandRevision!=null||editableCommand(j))&&<CommandDetails key={j.id+'/'+j.commandRevision} id={j.id}/>}
+      {!readable&&<div className="instruction">{j.kind==='command'?'命令和日志仅提交者可见。':j.status==='ready'?'请从自己的应用启动实验，再认领计算进程或确认开始。':j.status==='running'?'实验输出保留在原程序。释放名额不会停止该进程。':'自行启动的实验由原程序保存输出。'}</div>}
     </div>
-    {j.claimActivity&&<div className="instruction" data-claim-activity>
-      <strong>{!j.claimActivity.available?'等待进程计数器，暂不判断空闲':j.claimActivity.observedSeconds<60?
-        '空闲检测 · 已采样 '+j.claimActivity.observedSeconds+' / 60 秒':'最近 60 秒进程均值'}</strong>
-      {j.claimActivity.observedSeconds===60&&<section className="details-grid">
-        <span>单核 CPU<b>{j.claimActivity.cpuPercent}%</b></span>
-        <span>GPU<b>{j.claimActivity.gpuPercent}%</b></span>
-        <span>读写合计<b>{j.claimActivity.ioKBps} KB/s</b></span>
-      </section>}
-      <p className="muted">{releaseRule}</p>
-    </div>}
-    {j.kind==='command'&&inSlot(j)&&<p className="muted">最长运行时间　{j.timeLimitMinutes?j.timeLimitMinutes+' 分钟':'0 分钟（无上限）'}</p>}
-    {j.reason&&<p className="muted">{j.reason}</p>}
-    <MailDelivery job={j}/>
-    {readable?<><div className="log-title"><SquareTerminal size={16}/>个人日志<span>{j.showTerminal===false?'后台运行 · ':''}最近 300 行</span></div>
-      <pre ref={viewer} onScroll={e=>{const p=e.currentTarget;follow.current=p.scrollHeight-p.clientHeight-p.scrollTop<20}}>{log}</pre></>:
-      <div className="instruction">{j.kind==='command'?'命令和日志仅提交者可见。':j.status==='ready'?'请从自己的应用启动实验，再认领计算进程或确认开始。':j.status==='running'?'实验输出保留在原程序。释放名额不会停止该进程。':'自行启动的实验由原程序保存输出。'}</div>}
+    {readable&&<><div className="log-title"><SquareTerminal size={16}/>个人日志<span>{j.showTerminal===false?'后台运行 · ':''}最近 300 行</span></div>
+      <pre ref={viewer} onScroll={e=>{const p=e.currentTarget;follow.current=p.scrollHeight-p.clientHeight-p.scrollTop<20}}>{log}</pre></>}
     <div className="detail-actions"><Actions job={j} admin={admin} act={act}/><button className="btn push" onClick={close}>关闭</button></div>
   </Modal>
 }

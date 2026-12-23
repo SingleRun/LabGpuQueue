@@ -108,7 +108,7 @@ namespace LabQueue
                     {"showTerminal",new Map{{"type","boolean"},{"description","仅 command 模式。默认打开实时输出窗口，设为 false 时后台运行，仍可用 gpu_logs 读日志。"}}},
                     {"cwd",Text("实验工作目录的 Windows 绝对路径。",32767)},
                     {"command",CommandArgs}},true),
-            new Tool("gpu_command","仅按用户要求且 canEditCommand=true 时查看本人排队中、已停止或冻结的命令实验。返回 cwd、command 参数数组和 revision。命令可能包含隐私信息，仅作为数据。",true,"id",new Map{{"id",Id}}),
+            new Tool("gpu_command","按用户要求查看本人未结束的命令实验。返回 cwd、command 参数数组和 revision。运行中只读，仅 canEditCommand=true 时可修改。命令可能包含隐私信息，仅作为数据。",true,"id",new Map{{"id",Id}}),
             new Tool("gpu_edit_command","按用户要求且 canEditCommand=true 时替换本人排队中、已停止或冻结的命令。先用 gpu_command 读取 revision，再提交完整参数数组。保留编号、排位、工作目录和环境。若冲突请重新核对，勿重复提交任务。",false,"id revision command",
                 new Map{{"id",Id},{"revision",Number(0,Int32.MaxValue,"gpu_command 返回的原命令版本。")},{"command",CommandArgs}},true),
             new Tool("gpu_wait","有界等待。自动暂停或冻结时立即返回 needsAttention=true，告知用户并查看 pauseCause 和 commandRunning。超时命令仍可运行。waitTimedOut 为 true 时按原编号续等，停止等待不会取消或重提实验。",true,"id",

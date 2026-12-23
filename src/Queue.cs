@@ -26,6 +26,7 @@ namespace LabQueue
             return runTicks+(Executing && RunSince!=null?Math.Max(0,(now-Common.Date(RunSince)).Ticks):0);
         }
         internal bool Editable {get{return !Manual && (Pending || (status=="paused" && !timeoutRunning));}}
+        internal bool ReadableCommand {get{return Editable || CommandRunning;}}
         internal Record Copy(){return (Record)MemberwiseClone();}
         public bool useDefaultManualLimit;
         public bool showTerminal=true;
@@ -53,6 +54,7 @@ namespace LabQueue
                 pauseMinutes=pauseMinutes!=0?pauseMinutes:options==null?0:options.pauseMinutes,
                 renewWindowMinutes=renewWindowMinutes!=0?renewWindowMinutes:options==null?0:options.renewWindowMinutes,
                 canExtend=sid==c.Sid && remaining>0 && remaining<=renewWindowMinutes*60,canEditCommand=sid==c.Sid && Editable,
+                commandRevision=sid==c.Sid && ReadableCommand?(int?)commandRevision:null,
                 previousRunMs=runTicks/TimeSpan.TicksPerMillisecond,runSince=Executing?RunSince:null,attempt=attempt,
                 kind=kind,readyUntil=readyUntil,program=program,terminalPid=sid==c.Sid?terminalPid:null,
                 showTerminal=sid==c.Sid && !Manual?(bool?)showTerminal:null,
@@ -414,11 +416,11 @@ namespace LabQueue
                     case "read-command":case "edit-command":
                         if(entry==null)return Reply.Fail("not_found","没有该任务，或记录已过期。");
                         if(entry.sid!=caller.Sid)return Reply.Fail("denied","只有提交者可以查看或修改命令。");
-                        if(!entry.Editable)
-                            return Reply.Fail("invalid_state",entry.timeoutRunning?"原命令仍在运行，暂时无法修改。":"只能修改正在排队、已暂停或已冻结的命令实验。");
+                        if(!entry.ReadableCommand)return Reply.Fail("invalid_state","只能查看本人尚未结束的命令实验。");
                         if(req.op=="read-command")reply.payload=entry.payload;
                         else
                         {
+                            if(!entry.Editable)return Reply.Fail("invalid_state","原命令仍在运行，暂时无法修改。");
                             if(req.revision==null || String.IsNullOrWhiteSpace(req.payload) || req.payload.Length>Common.MaxPayload)
                                 return Reply.Fail("invalid","请提供命令版本和有效的实验命令。");
                             if(req.revision!=entry.commandRevision)

@@ -56,7 +56,7 @@ namespace LabQueue
       认领生效后，最近 60 秒单核 CPU、GPU 和读写均值同时低于 5%、5%、100 KB/s 时自动释放名额，不关闭程序。
   gpuq claim --pid 进程号 --job 编号           绑定到本人已有的手动任务
   gpuq start 编号 | finish 编号               确认自行启动或释放名额，不结束进程
-  gpuq command 编号                          查看本人候排任务的工作目录、命令和版本
+  gpuq command 编号                          查看本人未结束实验的工作目录、命令和版本
   gpuq edit 编号 [--revision 版本] -- 程序 参数  替换本人候排命令，保留位置和设置
   gpuq move-last 编号                        将自己的候排任务移至队尾
   gpuq pause-task 编号 [--confirm-stop]       保留排位，轮到后计时。运行中的命令须确认停止

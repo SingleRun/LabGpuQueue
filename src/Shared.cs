@@ -25,7 +25,7 @@ namespace LabQueue
     {
         public string id, name, user, status, submittedAt, startedAt, endedAt, reason;
         public string kind="command", readyUntil, program;
-        public int? terminalPid;
+        public int? terminalPid,commandRevision;
         public bool pauseOnTurn,hasGpuControl,canExtend,canEditCommand,pauseExpired;
         public string pauseUntil,runSince,pauseCause;
         public bool commandRunning;

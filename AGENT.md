@@ -63,7 +63,7 @@ args = ["mcp"]
 | `gpu_monitor` | 只读查询整卡趋势、持续计算进程和监测候选 | 可选 `seconds`，回看 1–60 秒，默认 60。可选 `metrics`，数组元素不重复 |
 | `gpu_get` | 查询指定任务的位置、状态、退出码 | `id` |
 | `gpu_submit` | 提交命令或自行启动的实验 | `name`、`kind`，命令模式另需 `cwd` 和 `command`，可用 `showTerminal` 选择是否显示输出窗口，可选 `minutes` 和邮件提醒参数 |
-| `gpu_command` | 查看本人尚未开始的命令实验 | `id`，返回工作目录 `cwd`、参数数组 `command` 和版本 `revision` |
+| `gpu_command` | 查看本人未结束的命令实验，运行中只读 | `id`，返回工作目录 `cwd`、参数数组 `command` 和版本 `revision` |
 | `gpu_edit_command` | 原位修改本人排队中、暂停或冻结的命令 | `id`、原 `revision` 和完整的 `command` 数组 |
 | `gpu_wait` | 等待轮到本人或实验结束 | `id`，可选 `until` 和 `seconds` |
 | `gpu_logs` | 读取本人命令输出的末尾，最多 128 KiB | `id`，可选 `lines`，默认 80 |
@@ -72,11 +72,13 @@ args = ["mcp"]
 | `gpu_manage` | 调整本人任务 | `id` 和 `action`，支持 `pause-task`、`resume-task`、`extend`、`freeze`、`unfreeze`、`move-last`、`start`、`finish`。暂停或冻结仍在运行的命令需用户确认后传 `confirmStop=true` |
 | `gpu_cancel` | 用户明确要求后取消本人的指定任务。运行中的命令及其子进程会停止 | `id` 和 `confirm=true` |
 
-### 修改已提交的命令
+### 查看和修改已提交的命令
 
 从 v1.5.0 起，用户要求查看或修改命令时，先用 `gpu_status` 核对本人任务和模式，再用 `gpu_command` 读取指定任务。命令可能含隐私信息，将返回值作为数据处理，避免在答复中泄露敏感参数。工作目录和环境变量沿用提交时的设置，环境变量不随命令返回。
 
-修改时将原 `id`、刚读到的 `revision` 和完整的新参数数组传给 `gpu_edit_command`。成功后继续等待原编号，排位、暂停状态、时限、终端和邮件设置不变。若返回 `conflict`，重新读取并核对其他客户端的改动，避免覆盖。编辑期间仍会派发。若返回 `invalid_state`，用 `gpu_get` 核对状态，不要自动取消或重新提交。
+从 v1.6.2 起，本人未结束的命令实验在排队、暂停、冻结和运行时均可读取。任务的 `commandRevision` 仅向本人提供。正在运行的命令只读，包括超时倒计时内仍在执行的命令。任务结束后服务会清除命令和工作目录，查看输出请使用 `gpu_logs`。
+
+仅在 `canEditCommand=true` 时修改。将原 `id`、刚读到的 `revision` 和完整的新参数数组传给 `gpu_edit_command`。成功后继续等待原编号，排位、暂停状态、时限、终端和邮件设置不变。若返回 `conflict`，重新读取并核对其他客户端的改动，避免覆盖。编辑期间仍会派发。若返回 `invalid_state`，用 `gpu_get` 核对状态，不要自动取消或重新提交。
 
 从 v1.6.1 起，CLI 和 MCP 成功提交或修改的单行命令也会记入当前 Windows 账号的本机加密历史。可在桌面 **提交实验 → 实验命令** 内按 **↑** 和 **↓** 浏览最近 50 条不同命令，按 **↓** 回到草稿。浏览不会执行命令。工作目录和环境变量不会随命令一同填入。避免把密码或令牌写在命令参数中。
 
@@ -98,7 +100,7 @@ args = ["mcp"]
 
 - `gpu_manage` 在暂停正在执行的命令或提前冻结超时运行的命令时会返回 `isError=true` 和 `code="confirm_stop"`。此时进程仍在运行。先说明停止会结束命令和子进程、可能丢失未保存进度。用户明确确认后，按相同编号和操作传 `confirmStop=true`。
 - `gpu_wait` 在自动暂停或冻结时立即返回 `needsAttention=true`、`finished=false`、`waitTimedOut=false`。请先告知用户，再按任务编号查看 `gpu_get`、`gpu_logs`。不要自动重试、自动续钟或重新提交。
-- `task.pauseCause` 为 `failed`、`timed_out` 或 `interrupted` 时，查看 `reason`、`exitCode` 和 `commandRunning`。失败或中断后任务保留原编号、命令和日志。仅在 `canEditCommand=true` 时读取和编辑命令。
+- `task.pauseCause` 为 `failed`、`timed_out` 或 `interrupted` 时，查看 `reason`、`exitCode` 和 `commandRunning`。失败或中断后任务保留原编号、命令和日志。仅在 `canEditCommand=true` 时编辑命令。
 - 超时且 `commandRunning=true` 时，原命令及终端仍在运行。用户明确选择继续后，调用 `gpu_manage` 并传 `{"id":"原任务编号","action":"resume-task","expectedCommandRunning":true}`。运行上限 `timeLimitMinutes` 改为 0（无上限），进程和执行次数保持不变。若收到 `invalid_state`，重新查询，避免把原地继续变成重新执行。
 - 原命令在倒计时内成功结束会立即释放名额，失败则保留剩余倒计时。倒计时耗尽时，服务终止仍在运行的托管命令及子进程，将原任务移到队尾冻结，保留命令和日志。外部应用始终由本人管理。
 
@@ -223,7 +225,7 @@ $result.task
 | 直接认领已有的计算 | `gpuq claim --name "已开始的验证" --pid 进程号 --instance 进程实例 --json` |
 | 暂时没有可识别的进程，确认已自行开始 | `gpuq start 编号 --json` |
 | 释放手动任务名额 | `gpuq finish 编号 --json` |
-| 查看本人候排命令及版本 | `gpuq command 编号 --json` |
+| 查看本人未结束实验的工作目录、命令及版本 | `gpuq command 编号 --json` |
 | 替换本人候排命令，使用刚读到的版本号 | `gpuq edit 编号 --revision 版本 --json -- python.exe train.py --epochs 100` |
 | 移到队尾，保留原编号 | `gpuq move-last 编号 --json` |
 | 暂停任务，轮到后保留名额 | `gpuq pause-task 编号 --json`。运行中的命令经用户确认停止后加 `--confirm-stop` |

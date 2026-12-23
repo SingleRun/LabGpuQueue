@@ -98,6 +98,8 @@ namespace LabQueue
                 throw new Problem("invalid","请填写完整的实验命令。");
             var result=Wire.Query("read-command",id);
             if(!result.ok)return result;
+            if(replacement!=null && result.task.commandRunning)
+                return Reply.Fail("invalid_state","原命令仍在运行，暂时无法修改。");
             if(revision.HasValue && revision!=result.revision)
                 return Reply.Fail("conflict","命令已在其他窗口或客户端修改。请重新读取后再编辑。");
             Spec spec;
