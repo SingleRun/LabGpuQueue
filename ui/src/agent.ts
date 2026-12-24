@@ -29,7 +29,8 @@ const examples={
   service:[
     ['查看队列','现在谁在用 GPU，跑的是什么实验？请查看共享队列，告诉我自己的任务排在第几位。'],
     ['提交并等待','请先用 gpu_status 核对共享队列和我的候排任务。和我确认实验名、工作目录与启动命令后，用 gpu_submit 提交一次。保存任务编号，用 gpu_wait 等到结束，等待超时就按原编号续等。如果任务暂停或冻结，先通知我，等我决定如何处理。结束后汇报退出码。'],
-    ['修改命令','用 gpu_status 找到我的候排命令实验，用 gpu_command 读取当前命令。按我指定的改动，把完整参数数组和原 revision 交给 gpu_edit_command，保留原排位。遇到冲突先重新核对。'],
+    ['修改命令','用 gpu_status 核对我的实验。仅在 canEditCommand=true 时，用 gpu_command 读取命令和 revision，再用 gpu_edit_command 按原编号提交修改后的完整参数数组。若已开始运行，先问我是否同意暂停并停止进程。遇到冲突先重新核对。'],
+    ['修改运行中命令','用 gpu_status 核对我的任务编号。若 status=running，先用 gpu_manage 的 pause-task 请求暂停，首次省略 confirmStop。收到 confirm_stop 时，提醒我会终止命令和子进程、可能丢失未保存的进度，等我明确同意停止再传 confirmStop=true。若已超时暂停但原命令仍在运行，不要再次暂停，先问我是否等待或冻结并释放名额。用 gpu_get 确认 canEditCommand=true 后，用 gpu_command 重新读取 revision，再用 gpu_edit_command 按原编号保存完整参数数组。保存后等我决定是否重新执行或解冻。'],
     ['自行启动','我想自己在 IDE 里启动实验。先检查我是否已有候排任务，和我确认实验名后用 gpu_submit 提交 manual 任务。用 gpu_wait 等到轮到我，告诉我启动期限，不要替我运行命令。'],
     ['移到队尾','请查出我正在排队的实验，和我确认名称与编号后，用 gpu_manage 的 move-last 把它移到队尾。'],
     ['暂停任务','先查 gpu_status，核对任务编号后用 gpu_manage 的 pause-task 保留排位。收到 confirm_stop 时先征得我同意停止，再传 confirmStop=true。轮到时告诉我保留截止时间和续钟窗口，不要自动续钟。'],
@@ -60,7 +61,7 @@ const tools=[
   ['gpu_get','按任务编号查询排位、状态和退出码'],
   ['gpu_submit','提交实验，可选邮件提醒。命令模式下设 showTerminal=false 可关闭输出窗口'],
   ['gpu_command','查看本人未结束实验的命令、工作目录和版本，运行中只读'],
-  ['gpu_edit_command','修改本人排队中、暂停或冻结的命令，保留编号、排位和其他设置'],
+  ['gpu_edit_command','仅 canEditCommand=true 时可修改。运行中须先确认停止并暂停，超时后仍在运行时不可编辑'],
   ['gpu_wait','等待轮到或结束。needsAttention 时通知我，核对自动暂停原因和命令状态'],
   ['gpu_logs','读取本人命令实验的末尾日志'],
   ['gpu_usage','查看本人每天的 GPU 活跃时间和队列占用时间'],

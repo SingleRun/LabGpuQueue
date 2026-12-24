@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param([switch]$Tests,[switch]$Package,[switch]$InitializePublisher,[switch]$DesktopCompatible,
-    [string]$ReleaseNotes='放大实验详情窗口，支持查看和复制本人未结束实验的工作目录和命令。长命令与个人日志可分别滚动。桌面、CLI 和 MCP 均支持只读查看运行中的命令。需完整更新服务和客户端。')
+    [string]$ReleaseNotes='补充 MCP 修改运行中命令的说明和桌面提示词示例。明确暂停前需单独确认停止，超时后仍在运行时不可直接编辑，保存后按用户指示重新执行。完整更新后请重新连接 MCP。')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

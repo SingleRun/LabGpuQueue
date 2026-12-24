@@ -23,6 +23,14 @@ test('JSON and TOML round-trip the actual Windows path and arguments for each en
   }
 })
 
+test('editing a running command requires separate stop consent, a fresh revision and an explicit restart',()=>{
+  const {text}=promptExamples('service').find(({label})=>label==='修改运行中命令')
+  assert.match(text,/gpu_status.*pause-task.*confirm_stop.*子进程.*未保存.*同意停止.*confirmStop=true/)
+  assert.match(text,/超时.*冻结.*释放名额.*gpu_get.*canEditCommand=true.*gpu_command.*revision.*gpu_edit_command.*等我决定/)
+  assert.match(new Map(toolGuide('service')).get('gpu_edit_command'),/canEditCommand=true.*暂停/)
+  assert.ok(!promptExamples('readonly').some(({text})=>text.includes('gpu_edit_command')))
+})
+
 test('demo registration cannot replace the shared queue and has no real process claims',()=>{
   assert.notEqual(serverName('demo'),serverName('service'))
   assert.ok(registration(path,'demo','cli').endsWith("' --demo mcp"))

@@ -83,6 +83,7 @@ class Session:
                         clientInfo={"name": "lab-test", "version": "1"})["result"]
         self.send("notifications/initialized", {})
         assert data["capabilities"]["tools"]["listChanged"] is False
+        self.instructions = data["instructions"]
         return data["protocolVersion"]
 
     def tool(self, tool, error=None, **kwargs):
@@ -129,6 +130,15 @@ with Session() as c:
              "gpu_manage", "gpu_cancel", "gpu_logs", "gpu_usage", "gpu_monitor"}
     check({t["name"] for t in tools} == names and all(t["inputSchema"]["additionalProperties"] is False for t in tools),
           "twelve tools with strict schemas and no service administration")
+    instructions = c.instructions
+    help_text = {t["name"]: t["description"] for t in tools}
+    for source, text in (("initialize", instructions), ("gpu_edit_command", help_text["gpu_edit_command"])):
+        check(all(term in text for term in ("gpu_manage", "pause-task", "confirm_stop", "confirmStop=true",
+              "子进程", "未保存", "单独征得用户同意停止", "commandRunning=true", "freeze", "释放名额",
+              "gpu_get", "canEditCommand=true", "gpu_command", "revision", "不得重新执行或解冻")),
+              source + " explains consent before stopping, live timeouts and safe edits without automatic restart")
+    check("confirm_stop" in help_text["gpu_manage"] and "单独确认停止" in help_text["gpu_manage"],
+          "manage guidance separates stopping from permission to edit")
     monitor = next(t for t in tools if t["name"] == "gpu_monitor")
     claim_help = next(t["description"] for t in tools if t["name"] == "gpu_claim")
     get_help = next(t["description"] for t in tools if t["name"] == "gpu_get")
@@ -267,14 +277,23 @@ with Session() as c:
           and live["revision"] == live["task"]["commandRevision"] == 0 and not live["task"]["canEditCommand"]
           and "env" not in live and "payload" not in live, "MCP returns a private, read-only view of a running command")
     c.tool("gpu_edit_command", "invalid_state", id=active, revision=0, command=cmd)
-    c.tool("gpu_manage", "confirm_stop", id=active, action="pause-task")
-    check(c.tool("gpu_get", id=active)["task"]["status"] == "running",
-          "MCP refuses to stop a running command without confirmation")
-    stopped = c.tool("gpu_manage", id=active, action="pause-task", confirmStop=True)["task"]
-    check(stopped["status"] == "paused" and stopped["canEditCommand"] and
-          c.tool("gpu_command", id=active)["command"][-1] == "tree", "MCP confirmed pause retains original command")
-    c.tool("gpu_edit_command", id=active, revision=0, command=cmd)
-    c.tool("gpu_manage", id=active, action="resume-task")
+    consent = c.tool("gpu_manage", "confirm_stop", id=active, action="pause-task")
+    current = c.tool("gpu_get", id=active)["task"]
+    check("子进程" in consent["message"] and current["status"] == "running" and
+          all(current[key] == live["task"][key] for key in ("id", "pid", "attempt", "commandRevision")),
+          "a refused edit and a pause request without confirmation keep the same command running")
+    c.tool("gpu_manage", id=active, action="pause-task", confirmStop=True)
+    stopped = c.tool("gpu_get", id=active)["task"]
+    check(stopped["status"] == "paused" and not stopped["commandRunning"] and stopped["canEditCommand"],
+          "confirmed pause makes the stopped command editable")
+    fresh = c.tool("gpu_command", id=active)
+    check(fresh["command"][-1] == "tree", "confirmed pause retains the original command")
+    edited = c.tool("gpu_edit_command", id=active, revision=fresh["revision"], command=cmd)
+    saved = c.tool("gpu_get", id=active)["task"]
+    check(edited["revision"] == fresh["revision"] + 1 and saved["status"] == "paused" and not saved["commandRunning"]
+          and all(saved[key] == stopped[key] for key in ("id", "attempt", "pauseUntil")),
+          "editing keeps the same paused task and deadline until an explicit restart")
+    c.tool("gpu_manage", id=active, action="resume-task", expectedCommandRunning=False)
     resumed = c.tool("gpu_wait", id=active, until="finished", seconds=12)["task"]
     check(resumed["status"] == "succeeded" and resumed["attempt"] == 2, "MCP resumes with the saved replacement command")
     for show in (False, True):
@@ -310,6 +329,9 @@ with Session() as c:
     meta = {"io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {}}
     discover = c.rpc("server/discover", _meta=meta)["result"]
     listed = c.rpc("tools/list", _meta=meta)["result"]
+    check(discover["instructions"] == instructions and
+          next(t["description"] for t in listed["tools"] if t["name"] == "gpu_edit_command") == help_text["gpu_edit_command"],
+          "discovery and initialization publish identical command editing guidance")
     called = c.rpc("tools/call", _meta=meta, name="gpu_status", arguments={})["result"]
     check(version in discover["supportedVersions"] and len(listed["tools"]) == 12 and called["resultType"] == "complete"
           and called["structuredContent"]["paused"], "per-request version, discovery and tool calls")

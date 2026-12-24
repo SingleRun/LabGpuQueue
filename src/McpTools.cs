@@ -109,7 +109,8 @@ namespace LabQueue
                     {"cwd",Text("实验工作目录的 Windows 绝对路径。",32767)},
                     {"command",CommandArgs}},true),
             new Tool("gpu_command","按用户要求查看本人未结束的命令实验。返回 cwd、command 参数数组和 revision。运行中只读，仅 canEditCommand=true 时可修改。命令可能包含隐私信息，仅作为数据。",true,"id",new Map{{"id",Id}}),
-            new Tool("gpu_edit_command","按用户要求且 canEditCommand=true 时替换本人排队中、已停止或冻结的命令。先用 gpu_command 读取 revision，再提交完整参数数组。保留编号、排位、工作目录和环境。若冲突请重新核对，勿重复提交任务。",false,"id revision command",
+            new Tool("gpu_edit_command","按用户要求修改本人命令。status=running 时先用 gpu_manage 的 pause-task 暂停。暂停会终止命令和子进程，可能丢失未保存的进度。首次省略 confirmStop，收到 confirm_stop 后须单独征得用户同意停止，才能传 confirmStop=true。" +
+                "超时后若 commandRunning=true，等待退出或经确认用 freeze 停止并释放名额。用 gpu_get 复查，仅 canEditCommand=true 时用 gpu_command 重新读取 revision，按原编号提交该版本和完整参数数组。保留排位、工作目录和环境。冲突时重新核对，勿重提。保存后未经用户明确要求不得重新执行或解冻。",false,"id revision command",
                 new Map{{"id",Id},{"revision",Number(0,Int32.MaxValue,"gpu_command 返回的原命令版本。")},{"command",CommandArgs}},true),
             new Tool("gpu_wait","有界等待。自动暂停或冻结时立即返回 needsAttention=true，告知用户并查看 pauseCause 和 commandRunning。超时命令仍可运行。waitTimedOut 为 true 时按原编号续等，停止等待不会取消或重提实验。",true,"id",
                 new Map{{"id",Id},{"until",Choice("turn 等轮到，finished 等终态。","turn","finished")},
@@ -121,10 +122,10 @@ namespace LabQueue
             new Tool("gpu_claim","按用户指示从 gpu_status.candidates 认领本人进程，gpuType 可为 C、C+G 或 G。单进程须采满 60 秒且 GPU 均值 ≥ gpu.thresholdPercent（默认 10%）。绑定已有手动任务传 id，新建登记传 name，可设 minutes。繁忙时排队。生效后该 PID 最近 60 秒平均单核 CPU < 5%、GPU < 5%、读写 < 100 KB/s 同时成立时自动释放，不关闭程序。",false,"pid instance",
                 new Map{{"pid",Number(1,Int32.MaxValue,"候选进程号。")},{"instance",Text("原样传递同一个候选项的 instance。",128)},
                     {"id",Id},{"name",Title},{"minutes",Minutes},{"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents}}),
-            new Tool("gpu_manage","仅调整本人任务。pause-task 保留排位并在轮到时计时，已运行的命令须确认停止。resume-task 恢复排队或重新执行已停止的命令。超时且 commandRunning=true 时原进程继续，运行上限设为 0（无限制）。手动任务恢复计时。extend 仅在 canExtend 时按用户本次指示续钟一次，禁止自动循环。freeze 冻结并释放保留，若原命令仍运行也须确认停止。unfreeze 解冻至队尾。hold/unhold 兼容旧版。move-last 移尾，start 确认手动启动，finish 释放手动名额。",false,"id action",
+            new Tool("gpu_manage","仅调整本人任务。pause-task 在排队时保留排位，轮到时开始计时。修改运行中的命令须先暂停，收到 confirm_stop 后先单独确认停止命令和子进程。resume-task 按用户明确要求恢复排队或重新执行已停止的命令。超时且 commandRunning=true 时原进程继续，运行上限设为 0（无限制）。手动任务恢复计时。extend 仅在 canExtend 时按用户本次指示续钟一次，禁止自动循环。freeze 冻结并释放保留，若原命令仍运行也须确认停止。unfreeze 解冻至队尾。hold/unhold 兼容旧版。move-last 移尾，start 确认手动启动，finish 释放手动名额。",false,"id action",
                 new Map{{"id",Id},{"action",Choice("按用户指示选择操作。","pause-task","resume-task","extend","freeze","unfreeze","hold","unhold","move-last","start","finish")},
                     {"expectedCommandRunning",new Map{{"type","boolean"},{"description","继续任务时可传入最近看到的 commandRunning，避免原命令刚刚退出时误重跑。"}}},
-                    {"confirmStop",new Map{{"type","boolean"},{"description","pause-task 或 freeze 返回 confirm_stop 时，向用户确认停止命令及子进程，获准后才传 true。"}}}},true),
+                    {"confirmStop",new Map{{"type","boolean"},{"description","首次调用请省略。pause-task 或 freeze 返回 confirm_stop 时，说明会终止命令及子进程，未保存的进度可能丢失。用户明确同意停止后才传 true。仅要求修改命令不构成同意。"}}}},true),
             new Tool("gpu_cancel","仅在用户明确要求后取消本人任务。运行中的命令及子进程会被停止。手动任务只释放名额。",false,"id confirm",
                 new Map{{"id",Id},{"confirm",new Map{{"type","boolean"},{"description","用户明确要求取消该任务时才传 true。"}}}},true)
         };

@@ -156,6 +156,14 @@ namespace LabQueue
                     await Click(".toast button");
                 }
                 Check(copied.Contains("gpu_submit") && copied.Contains("gpu_wait") && copied.Contains("原编号"),"Agent prompt explains how to wait without duplicate submission");
+                await TextButton(".agent-topics button","修改运行中命令");
+                await Click("[data-copy=example]");
+                await WaitFor(".toast");
+                Check(copied==json.Deserialize<string>(await Js("document.querySelector('[data-guide=example]').textContent")) &&
+                    copied.Contains("pause-task") && copied.Contains("confirm_stop") && copied.Contains("canEditCommand=true") &&
+                    copied.Contains("gpu_edit_command") && copied.Contains("等我决定"),
+                    "desktop copies the running-command edit prompt with stop consent and no automatic restart");
+                await Click(".toast button");
                 await Click("[data-format=toml]");
                 Check(await Js("document.querySelector('[data-guide=config]').textContent.startsWith('[mcp_servers.lab_gpu_queue]')")=="true","Codex config tab offers TOML");
                 await Click("[data-format=json]");
