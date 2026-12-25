@@ -41,12 +41,12 @@ namespace LabQueue
                 timer.Change(3000,Timeout.Infinite);
             }
         }
-        public Reply Status(bool activeOnly,bool includeTrend)
+        public Reply Status(bool activeOnly,bool includeTrend,bool includeReleases=false)
         {
             if(!Common.ReadOnly()){
                 lock(gate)Reset();
                 return Wire.Call(new Request{op="status",activeOnly=activeOnly,includeTrend=includeTrend,
-                    client="mcp",clientVersion=BuildVersion.Value});
+                    client="mcp",clientVersion=BuildVersion.Value,includeReleases=includeReleases});
             }
             lock(gate){
                 lastRequest=DateTime.UtcNow;

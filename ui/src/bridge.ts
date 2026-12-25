@@ -8,7 +8,8 @@ type NativeView = {
 const web=(window as unknown as {chrome?:{webview?:NativeView}}).chrome?.webview
 let sequence=0
 const requests=new Map<number,(data:Response)=>void>()
-export const view=(kind:'usage'|'history'|'performance'|'updates'|'agent'|'other',year:number)=>web?.postMessage({op:'view',kind,year})
+export const view=(kind:'usage'|'history'|'performance'|'updates'|'releases'|'agent'|'other',year:number)=>web?.postMessage({op:'view',kind,year})
+export const markRelease=(kind:'seen'|'hidden',id:string)=>web?.postMessage({op:'release-mark',kind,id})
 export const restored=()=>web?.postMessage({op:'restored'})
 export const windowCommand=(kind:'minimize'|'maximize'|'restore'|'close'|'drag')=>web?.postMessage({op:'window',kind})
 export const frameColors=(dark:boolean,sidebar:number)=>web?.postMessage({op:'frame',kind:dark?'dark':'light',sidebar})

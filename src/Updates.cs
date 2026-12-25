@@ -14,9 +14,28 @@ namespace LabQueue
     }
     public sealed class UpdateView
     {
-        public string service,desktop,client,phase,target,due,notes,message;
-        public bool desktopOnly,managed,restart;
+        public string service,desktop,client,phase,target,due,notes,message,noticeId;
+        public bool desktopOnly,managed,restart,waitingForIdle;
         public ClientView[] clients;
+        public ReleaseNote[] history;
+    }
+    public sealed class ReleaseNote
+    {
+        public string version,date,notes,tip;
+        // Included in both signed executables. No access to retired installation folders is required.
+        internal static readonly ReleaseNote[] Catalog=ReadCatalog();
+        static ReleaseNote[] ReadCatalog()
+        {
+            using(var stream=typeof(ReleaseNote).Assembly.GetManifestResourceStream("queue.releases")){
+                if(stream==null)return new ReleaseNote[0];
+                using(var reader=new StreamReader(stream,Common.Utf8))
+                    return Common.Parse<ReleaseNote[]>(reader.ReadToEnd());
+            }
+        }
+        internal static UpdateView Local()
+        {
+            return new UpdateView{client=BuildVersion.Value,desktop=BuildVersion.Value,phase="idle",history=Catalog};
+        }
     }
 
     internal sealed partial class Scheduler
@@ -24,6 +43,23 @@ namespace LabQueue
         readonly ReleaseStore store;
         Versions versions;
         UpdatePlan plan;
+        ReleaseNote[] releases;
+        void RefreshReleases()
+        {
+            // A trial loads new code before it is published. Only include committed versions.
+            var desktop=new Version(versions.desktop);
+            var entries=ReleaseNote.Catalog.Where(x=>new Version(x.version)<=desktop).ToList();
+            if(!entries.Any(x=>x.version==versions.desktop)){
+                // A desktop-only update may be newer than the scheduler's embedded catalog.
+                var notes=plan!=null && plan.phase=="completed" && plan.target==versions.desktop ? plan.notes : null;
+                if(notes==null){
+                    try{notes=store.VerifyManifest(versions.desktop).notes;}
+                    catch(Exception){/* Optional release text must never interfere with scheduling. */}
+                }
+                entries.Insert(0,new ReleaseNote{version=versions.desktop,notes=notes});
+            }
+            releases=entries.ToArray();
+        }
         bool checking,frozen;
         readonly Dictionary<string,ClientView> clients=new Dictionary<string,ClientView>();
         string ClientFile {get{return Path.Combine(store.Data,"update-clients.json");}}
@@ -39,6 +75,7 @@ namespace LabQueue
                 versions=store.Current();plan=store.Plan();
                 if(versions.service!=BuildVersion.Value || plan==null || plan.phase!="completed")
                     throw new InvalidDataException("发布版本尚未提交。");
+                RefreshReleases();
                 checking=false;
             }
         }
@@ -50,6 +87,7 @@ namespace LabQueue
             if(checking!=(plan!=null && plan.phase=="checking") ||
                 (checking?plan.target:versions.service)!=BuildVersion.Value)
                 throw new InvalidDataException("调度器与安装记录不匹配。");
+            RefreshReleases();
             try{
                 if(File.Exists(ClientFile))foreach(var c in ReleaseStore.Read<ClientView[]>(ClientFile))
                     clients[c.session+"-"+c.pid]=c;
@@ -70,10 +108,15 @@ namespace LabQueue
             string version=ReleaseStore.Valid(r.clientVersion)?r.clientVersion:null;
             var u=new UpdateView{managed=store!=null,service=versions==null?BuildVersion.Value:versions.service,
                 desktop=versions==null?BuildVersion.Value:versions.desktop,client=version,phase="idle"};
+            // A matching desktop already has the catalog from its local initialization packet.
+            if(r.includeReleases && (!board || version!=u.service || version!=u.desktop))
+                u.history=releases??ReleaseNote.Catalog;
             if(store==null)return u;
             if(plan!=null){
                 u.phase=plan.phase;u.target=plan.target;u.due=plan.due;u.notes=plan.notes;
-                u.message=plan.message;u.desktopOnly=plan.desktopOnly;
+                u.message=plan.message;u.desktopOnly=plan.desktopOnly;u.noticeId=plan.noticeId;
+                // Only this specific dispatch block is explained by the waiting banner.
+                u.waitingForIdle=plan.phase=="waiting" && !plan.desktopOnly && !checking && !frozen && fault==null;
             }
             if((board || mcp) && version!=null && c.Session>0){
                 string key=c.Session+"-"+c.Pid;
@@ -105,7 +148,7 @@ namespace LabQueue
                     if(!String.IsNullOrEmpty(r.due) && (!DateTime.TryParseExact(r.due,"yyyy-MM-dd'T'HH:mm:ss.fff'Z'",
                         CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out due)
                         || due<=DateTime.UtcNow))return Reply.Fail("invalid","请选择将来的更新时间。");
-                    var next=new UpdatePlan{previous=versions,target=manifest.version,notes=manifest.notes,desktopOnly=r.desktopOnly,
+                    var next=new UpdatePlan{previous=versions,target=manifest.version,notes=manifest.notes,desktopOnly=r.desktopOnly,noticeId=Guid.NewGuid().ToString("N"),
                         due=r.due,phase=String.IsNullOrEmpty(r.due)?"waiting":"scheduled"};
                     store.Save(next);plan=next;
                     return new Reply{message=plan.phase=="scheduled"?"已安排更新。":r.desktopOnly?"正在发布新版界面。":"已发布，将在名额空闲时更新。"};
@@ -132,7 +175,7 @@ namespace LabQueue
             if(plan.desktopOnly){
                 try{
                     ReleaseStore.CheckTarget(versions,store.VerifyFolder(plan.target),true);
-                    store.Commit(plan);versions=store.Current();
+                    store.Commit(plan);versions=store.Current();RefreshReleases();
                 }catch{
                     if(plan.phase!="completed")store.Finish(plan,"failed","界面校验或切换失败，继续使用原版本。");
                     else throw;

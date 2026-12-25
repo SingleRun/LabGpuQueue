@@ -1,11 +1,13 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,useImperativeHandle,type Ref} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Gauge,Activity,ArrowRight,Check,ChevronsDown,Clock3,CircleAlert,History,Info,Layers3,Link2,ListOrdered,Mail,Moon,Pause,Play,Plus,RefreshCw,Server,Sun,TriangleAlert,X,ChartNoAxesColumn,PanelLeftClose,PanelLeftOpen} from 'lucide-react'
-import {call,connect,frameColors,refresh,view,restored} from './bridge'
-import {ArrowUpCircle,Bot,SlidersHorizontal} from 'lucide-react'
+import {call,connect,frameColors,markRelease,refresh,view,restored} from './bridge'
+import {ArrowUpCircle,Bot,Megaphone,SlidersHorizontal} from 'lucide-react'
 import {PausePanel,PauseSettings} from './Pause'
 import {AgentGuide} from './AgentGuide'
-import {Updates,beijing} from './Updates'
+import {Updates} from './Updates'
+import {ReleaseBanner,Releases} from './Releases'
+import {releaseNotice} from './releaseModel'
 import {FrameState,WindowButtons,WindowStrip,dragFallback} from './WindowFrame'
 import {updateReading} from './telemetry'
 import {active,bindable,processes,shortName,waiting,type Init,type Job,type Page,type Snapshot} from './model'
@@ -16,11 +18,12 @@ import {Performance} from './Analysis'
 import {Confirm,Details,EditCommand,Submit,MailDialog,type SubmitOptions,type SubmitDraft} from './Dialogs'
 import './style.css'
 import './updates.css'
+import './releases.css'
 import './agent.css'
 import './pause.css'
 
-const titles:Record<Page,string>={queue:'当前队列',history:'历史记录',outside:'队列外计算',usage:'我的用量',monitor:'实时监测',performance:'性能分析',updates:'系统更新',agent:'Agent 接入',settings:'调度设置'}
-const icons={queue:ListOrdered,history:History,outside:TriangleAlert,usage:ChartNoAxesColumn,monitor:Activity,performance:Gauge,updates:ArrowUpCircle,agent:Bot,settings:SlidersHorizontal}
+const titles:Record<Page,string>={queue:'当前队列',history:'历史记录',outside:'队列外计算',usage:'我的用量',monitor:'实时监测',performance:'性能分析',updates:'系统更新',releases:'版本动态',agent:'Agent 接入',settings:'调度设置'}
+const icons={queue:ListOrdered,history:History,outside:TriangleAlert,usage:ChartNoAxesColumn,monitor:Activity,performance:Gauge,updates:ArrowUpCircle,releases:Megaphone,agent:Bot,settings:SlidersHorizontal}
 type Overlay={kind:'submit';options:SubmitOptions}|{kind:'detail'|'edit-command';job:Job}|{kind:'confirm';op:string;job:Job}|{kind:'mail'}
 type Message={text:string;alert?:boolean}
 type ClockHandle={mark:()=>void}
@@ -47,7 +50,11 @@ function App(){
   const [dark,setDark]=useState(()=>localStorage.getItem('appearance')!=='light')
   const [compact,toggle]=useState(false)
   const [later,snooze]=useState('')
-  const [notes,showNotes]=useState(false)
+  const [seen,setSeen]=useState('')
+  const [hiddenNotice,setHiddenNotice]=useState('')
+  const markSeen=useCallback((id:string)=>{
+    if(!overlay&&id!==seen){setSeen(id);markRelease('seen',id)}
+  },[seen,overlay])
   const draftRef=useRef<SubmitDraft|null>(null)
   const saveDraft=useCallback((value:SubmitDraft|null)=>{draftRef.current=value},[])
   const restartRef=useRef<()=>void>(()=>{})
@@ -99,6 +106,8 @@ function App(){
         if(packet.type==='prepareUpdate'){restartRef.current();return}
         if(packet.type==='init'){
           setInit({...packet,draft:undefined})
+          setSeen(packet.notices?.seen||'')
+          setHiddenNotice(packet.notices?.hidden||'')
           if(packet.draft){
             try{
               const saved=JSON.parse(packet.draft)
@@ -130,12 +139,12 @@ function App(){
           notify({text:'轮到你的实验了，请自行启动并认领进程。'})
           setPage('queue')
         }
-        setPage(p=>s.mode==='readonly'?(p==='usage'||p==='performance'||p==='agent'?p:'monitor'):(p==='monitor'?'queue':p))
+        setPage(p=>s.mode==='readonly'?(p==='usage'||p==='performance'||p==='agent'||p==='releases'?p:'monitor'):(p==='monitor'?'queue':p))
       })
     }catch(e){setFailure((e as Error).message)}
   },[])
   useEffect(()=>{if(readyToShow&&pendingRestore.current){pendingRestore.current=false;restored()}},[readyToShow])
-  const dataPage=page==='usage'?'usage':page==='history'||overlay?.kind==='detail'?'history':page==='performance'||page==='updates'||page==='agent'?page:'other'
+  const dataPage=page==='usage'?'usage':page==='history'||overlay?.kind==='detail'?'history':page==='performance'||page==='updates'||page==='releases'||page==='agent'?page:'other'
   useEffect(()=>{if(init)view(dataPage,year)},[dataPage,year,init])
   useEffect(()=>{
     if(!message)return
@@ -168,7 +177,19 @@ function App(){
   const navigation:Page[]=local?['monitor','performance','usage']:['queue','history','outside','usage']
   const u=s.update
   const canManage=!!(s.admin&&u?.managed&&init.installed&&!local&&!demo)
-  const upgrade=!!(init.installed&&u?.managed&&u.restart&&u.desktop!==later)
+  const canRestart=!!(init.installed&&u?.managed&&u.restart&&!local&&!demo)
+  const upgrade=canRestart&&u?.desktop!==later
+  const current=init.version||u?.client||u?.desktop||''
+  const notice=local||demo?null:releaseNotice(u,!!init.installed)
+  const unread=!!notice&&notice.id!==seen
+  const showNotice=notice&&page!=='releases'&&page!=='updates'&&notice.id!==hiddenNotice&&
+    (notice.kind==='ready'?upgrade:notice.kind!=='completed'||unread)
+  const showingWait=showNotice&&notice?.kind==='waiting'&&u?.waitingForIdle
+  function dismissNotice(){
+    if(!notice)return
+    if(notice.kind==='ready')snooze(notice.version)
+    else{setHiddenNotice(notice.id);markRelease('hidden',notice.id)}
+  }
   if(!local&&!demo)navigation.splice(3,0,'performance')
   function go(p:Page){setPage(p);document.querySelector('main')?.scrollTo(0,0)}
   function submit(options:SubmitOptions={}){saveDraft(null);setOverlay({kind:'submit',options})}
@@ -210,6 +231,9 @@ function App(){
         })}
         <button data-action="mail" title="邮件提醒" aria-label="邮件提醒" onClick={()=>setOverlay({kind:'mail'})}><Mail/><span>邮件提醒</span></button>
         <button data-nav="agent" aria-current={page==='agent'?'page':undefined} title="Agent 接入 · MCP 使用指南" aria-label="Agent 接入 · MCP 使用指南" onClick={()=>go('agent')}><Bot/><span>Agent 接入</span><small>MCP</small></button>
+        <button data-nav="releases" aria-current={page==='releases'?'page':undefined} title={unread?'版本动态 · 有未读更新':'版本动态'} aria-label="版本动态" onClick={()=>go('releases')}>
+          <Megaphone/><span>版本动态</span>{unread&&<i className="release-unread" aria-label="有未读更新"/>}
+        </button>
         {(settings||canManage)&&<div className="nav-section">管理</div>}
         {settings&&<button data-nav="settings" aria-current={page==='settings'?'page':undefined} title="调度设置" onClick={()=>go('settings')}><SlidersHorizontal/><span>调度设置</span></button>}
         {canManage&&<button data-nav="updates" aria-current={page==='updates'?'page':undefined} title="系统更新" onClick={()=>go('updates')}><ArrowUpCircle/><span>系统更新</span></button>}
@@ -229,24 +253,19 @@ function App(){
           <button className="icon fold" title={compact?'展开侧栏':'收起侧栏'} onClick={()=>toggle(!compact)} aria-label={compact?'展开侧栏':'收起侧栏'}>{compact?<PanelLeftOpen/>:<PanelLeftClose/>}</button>
           <h1>{titles[page]}</h1>
           <div className="spacer"/>
+          {page==='releases'?<div className="window-version">当前版本 <b>{current?'v'+current:'未知'}</b></div>:<>
           <UpdateClock ref={stamp} connected={connected}/>
           <button title="刷新  F5" className="icon refresh" aria-label="刷新" onClick={()=>{spin(true);refresh();clearTimeout(refreshTimer.current);refreshTimer.current=window.setTimeout(()=>spin(false),1800)}}><RefreshCw className={refreshing?'spin':''}/></button>
           {!local&&s.admin&&<button className="btn" data-action="dispatch" title="控制后续派发，不影响已在运行的任务" disabled={!connected||busy} onClick={()=>execute(s.paused?'resume':'pause')}>{s.paused?<Play/>:<Pause/>}{s.paused?'恢复派发':'暂停派发'}</button>}
           {!local&&<button title={mine?'每个账号最多有一个候排任务':'提交实验'} className="btn primary" data-action="submit" disabled={!connected||!!mine||busy} onClick={()=>submit()}>{mine?<><Clock3/>已有候排任务</>:<><Plus/>提交实验</>}</button>}
+          </>}
         </div>
         <WindowButtons/>
       </header>
       <main><div className="content">
         {failure&&<div className="banner error"><CircleAlert/>{failure} 当前显示上次成功读取的记录。</div>}
-        {u&&upgrade&&<div className="release-banner banner">
-          <ArrowUpCircle/><div><b>新版 v{u.desktop} 已就绪</b>　重启看板不会停止实验。
-            {notes&&u.notes&&<div className="release-notes">{u.notes}</div>}</div>
-          {u.notes&&<button className="link push" onClick={()=>showNotes(!notes)}>{notes?'收起':'更新内容'}</button>}
-          <button className="link" onClick={()=>snooze(u.desktop)}>稍后</button>
-          <button className="btn primary" disabled={busy||!connected} onClick={restart}>立即重启</button>
-        </div>}
-        {u?.phase==='scheduled'&&u.due&&page!=='updates'&&<div className="banner"><Clock3/>已预约 v{u.target} 更新，将于 {beijing(u.due)}（北京时间）起等待实验结束。</div>}
-        {!local&&s.block&&<div className="banner warn"><Info/>{s.block}{s.paused?'，已运行的实验不受影响。':''}</div>}
+        {u&&notice&&showNotice&&<ReleaseBanner notice={notice} u={u} open={()=>go('releases')} dismiss={dismissNotice} restart={restart} disabled={busy||!connected}/>}
+        {!local&&s.block&&!showingWait&&<div className="banner warn"><Info/>{s.block}{s.paused?'，已运行的实验不受影响。':''}</div>}
         {ready&&<div className="banner good"><Clock3/><b>轮到你了</b><span className="truncate">{ready.name} · 请在 {new Date(ready.readyUntil!).toLocaleTimeString('zh-CN',{hour12:false})} 前启动</span>
           <button className="link push" onClick={()=>act('adopt',ready)}><Link2/>认领进程</button><button className="link" onClick={()=>act('start',ready)}>确认开始</button></div>}
         {manual&&isQueue&&<div className="banner good"><Activity/>手动计时中，认领进程后可自动释放。
@@ -268,12 +287,14 @@ function App(){
         {page==='outside'&&<Outside state={s} claim={p=>submit({process:p,job:s.tasks.find(bindable)})}/>}
         {settings&&<PauseSettings state={s} visible={page==='settings'} connected={connected}/>}
         {page==='updates'&&canManage&&<Updates state={s} connected={connected} restart={restart}/>}
+        {page==='releases'&&<Releases current={current} catalog={init.releases??[]} u={u} notice={notice} canRestart={canRestart}
+          restart={restart} disabled={busy||!connected} markSeen={markSeen}/>}
         {page==='agent'&&<AgentGuide key={s.mode} mode={s.mode} path={init.mcpPath} user={user} notify={notify}/>}
         {!demo&&<Performance visible={page==='performance'} gpu={s.gpu} notify={notify}/>}
         {page==='usage'&&(s.usage?<Usage report={s.usage} mode={s.mode} gpuError={!!s.gpu?.error} year={year} chooseYear={setYear} loading={loadedYear!==year}/>:<div className="panel empty">{failure?'暂时无法读取个人用量。':'正在读取个人用量…'}</div>)}
         {page==='queue'&&s.gpu?.counterWarning&&<div className="footnote"><Info/>{s.gpu.counterWarning}</div>}
-        <footer><span><Layers3 size={14}/>{local?'只读模式':demo?'个人体验 · CUDA 已禁用':'共享队列'}</span>
-          <span><ChevronsDown size={14}/>{local?'设备信息每 3 秒刷新':'队列每 3 秒刷新'}</span></footer>
+        {page!=='releases'&&<footer><span><Layers3 size={14}/>{local?'只读模式':demo?'个人体验 · CUDA 已禁用':'共享队列'}</span>
+          <span><ChevronsDown size={14}/>{local?'设备信息每 3 秒刷新':'队列每 3 秒刷新'}</span></footer>}
       </div></main>
     </div>
     {overlay?.kind==='submit'&&<Submit state={s} options={overlay.options} saveDraft={saveDraft} restart={upgrade&&connected?restart:undefined} cwd={init.cwd} close={close} done={r=>{close();go('queue');notify({text:r.message||(r.task?.pid?'已认领计算进程':'实验已提交')})}}/>}

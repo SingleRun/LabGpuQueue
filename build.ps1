@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param([switch]$Tests,[switch]$Package,[switch]$InitializePublisher,[switch]$DesktopCompatible,
-    [string]$ReleaseNotes='补充 MCP 修改运行中命令的说明和桌面提示词示例。明确暂停前需单独确认停止，超时后仍在运行时不可直接编辑，保存后按用户指示重新执行。完整更新后请重新连接 MCP。')
+    [string]$ReleaseNotes)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -53,11 +53,32 @@ foreach($name in 'react','react-dom','lucide-react','react-dom\node_modules\sche
 }
 $utf8=[Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText("$PSScriptRoot\dist\ThirdPartyNotices.txt",$licenses.ToString(),$utf8)
+# Embed the same plain text in both clients and the signed manifest. Keep old releases
+# available after cleanup without shipping old executables or reading the Git checkout.
+$history=[IO.File]::ReadAllText("$PSScriptRoot\src\releases.json",$utf8) | ConvertFrom-Json
+$current=[regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\src\Version.cs"),'const string Value="([0-9.]+)"').Groups[1].Value
+if (!$history.Count -or $history[0].version -ne $current) {
+    if (!$ReleaseNotes) {throw 'Add the current release to src/releases.json or supply -ReleaseNotes.'}
+    $today=[TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetime]::UtcNow,'China Standard Time').ToString('yyyy-MM-dd')
+    $history=@([pscustomobject]@{version=$current;date=$today;notes=$ReleaseNotes})+$history
+}
+if ($PSBoundParameters.ContainsKey('ReleaseNotes')) {$history[0].notes=$ReleaseNotes}
+$ReleaseNotes=$history[0].notes
+$last=$null
+foreach ($entry in $history) {
+    $v=[version]$entry.version
+    if ($v.ToString(3) -ne $entry.version -or ($last -and $v -ge $last) -or
+        [string]::IsNullOrWhiteSpace($entry.notes) -or $entry.notes.Length -gt 1800) {throw "Invalid release entry $v"}
+    $null=[datetime]::ParseExact($entry.date,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+    $last=$v
+}
+$catalog=Join-Path $cache 'releases.json'
+[IO.File]::WriteAllText($catalog,(ConvertTo-Json -InputObject @($history) -Depth 4 -Compress),$utf8)
 $sources=@(Get-ChildItem -LiteralPath src -Filter '*.cs' | ForEach-Object {$_.FullName})
 $flags=@('/nologo','/platform:x64','/codepage:65001','/optimize+','/win32icon:src\Queue.ico','/warn:4','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Security.dll','/r:System.ServiceProcess.dll')
 $flags+=@('/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll')
 function Build-QueueExecutable([string[]]$extra) {
-    & $csc @flags @extra @sources
+    & $csc @flags "/resource:$catalog,queue.releases" @extra @sources
     if ($LASTEXITCODE) {throw "C# build failed ($LASTEXITCODE)"}
 }
 Build-QueueExecutable @('/target:exe','/out:dist\gpuq.exe')
@@ -86,7 +107,7 @@ if ($Tests) {
     $versionSource=[IO.File]::ReadAllText("$PSScriptRoot\src\Version.cs")
     $newSources=@($sources | Where-Object {[IO.Path]::GetFileName($_) -ne 'Version.cs'})
     [IO.File]::WriteAllText($testSource,$versionSource.Replace($v.ToString(3),$nextV),$utf8)
-    & $csc @flags /target:exe "/out:$next" $testSource @newSources
+    & $csc @flags /target:exe "/out:$next" "/resource:$catalog,queue.releases" $testSource @newSources
     if ($LASTEXITCODE) {throw 'Next version fixture failed.'}
     [IO.File]::WriteAllText($testSource,$versionSource.Replace($v.ToString(3),$badV),$utf8)
     & $csc @flags /target:exe "/out:$broken" $testSource tests\BrokenRelease.cs

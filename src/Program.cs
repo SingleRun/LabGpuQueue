@@ -49,7 +49,7 @@ namespace LabQueue
   gpuq ui [--usage]                          打开中文看板，可直达“我的用量”
   gpuq usage [--year 年份] [--json]           本人的每日 GPU 活跃和队列占用秒数
   gpuq status [--json]                       当前实验、排队顺序、队列外负载和历史
-  gpuq updates [--json]                      查看版本、更新计划和维护状态
+  gpuq updates [--json]                      查看更新计划、维护状态和历史版本说明
   gpuq submit --name 名称 [选项] -- 程序 参数   提交后返回任务编号
   gpuq submit --manual --name 名称 [--minutes 分钟]   排队后自行启动
   gpuq claim --pid 进程号 --name 名称          认领本人 GPU 进程（C、C+G 或 G），繁忙时排队
@@ -131,8 +131,14 @@ namespace LabQueue
                 if(r.block!=null) Console.WriteLine(r.block);
                 if(r.update!=null && r.tasks==null){
                     var u=r.update;
-                    Console.WriteLine("调度服务 v{0}  ·  桌面 v{1}  ·  {2}",u.service,u.desktop,u.managed?u.phase:"独立运行");
+                    if(u.service==null)Console.WriteLine("本机版本 v"+u.client);
+                    else Console.WriteLine("调度服务 v{0}  ·  桌面 v{1}  ·  {2}",u.service,u.desktop,u.managed?u.phase:"独立运行");
                     if(u.target!=null)Console.WriteLine("v{0}  {1}  {2}",u.target,Labels.Time(u.due),u.message??u.notes);
+                    if(u.history!=null){
+                        Console.WriteLine("历史更新");
+                        foreach(var entry in u.history)
+                            Console.WriteLine("v{0}  {1}\n{2}",entry.version,entry.date,entry.notes);
+                    }
                 }
                 if(r.usage!=null)
                 {
@@ -328,7 +334,8 @@ namespace LabQueue
                         Empty(a);return Print(Wire.Query(op));
                     case "updates":
                         Empty(a);
-                        var update=Wire.Call(new Request{op="status",activeOnly=true,updateDetails=true,clientVersion=BuildVersion.Value});
+                        if(Common.ReadOnly())return Print(new Reply{mode="readonly",update=ReleaseNote.Local()});
+                        var update=Wire.Call(new Request{op="status",activeOnly=true,updateDetails=true,includeReleases=true,clientVersion=BuildVersion.Value});
                         if(!update.ok)return Print(update);
                         return Print(new Reply{user=update.user,mode=update.mode,block=update.block,update=update.update});
                     case "get":case "wait":case "logs":case "cancel":

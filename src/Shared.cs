@@ -122,7 +122,7 @@ namespace LabQueue
         public bool includeUsage,activeOnly,calendarView,includeTrend;
         public bool mailDetails;
         public string client,clientVersion,target,due;
-        public bool desktopOnly,updateDetails;
+        public bool desktopOnly,updateDetails,includeReleases;
         public MailSelection notify;
         public string address,mailSecret,verification;
     }

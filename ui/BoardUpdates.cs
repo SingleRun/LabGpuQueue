@@ -16,7 +16,33 @@ namespace LabQueue
             public int x,y,w,h;
             public bool tray,zoom,mini;
         }
-        bool updateVisible,relaunch,allowRestart;
+        bool updateVisible,releasesVisible,relaunch,allowRestart;
+        // WebView profiles are per session. Keep these two markers in the Windows user's
+        // own directory so a new login can restore them without sharing them with the queue.
+        sealed class NoticeMarkers
+        {
+            public string seen,hidden;
+        }
+        static string NoticePath
+        {
+            get{return Common.Demo?Path.Combine(Common.DemoDir,"preview-notices.json"):Path.Combine(Common.LocalDir,"release-notices.json");}
+        }
+        static NoticeMarkers ReadNotices()
+        {
+            try{
+                if(File.Exists(NoticePath))return ReleaseStore.Read<NoticeMarkers>(NoticePath)??new NoticeMarkers();
+            }catch(Exception){/* A damaged preference must not block startup. */}
+            return new NoticeMarkers();
+        }
+        static void MarkNotice(string kind,string id)
+        {
+            if(String.IsNullOrEmpty(id) || id.Length>160 || (kind!="seen" && kind!="hidden"))return;
+            try{
+                var marks=ReadNotices();
+                if(kind=="seen")marks.seen=id;else marks.hidden=id;
+                ReleaseStore.Write(NoticePath,marks);
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
         DateTime retryRestart;
         string updateZip,manifestDigest;
         ResumeWindow restored;

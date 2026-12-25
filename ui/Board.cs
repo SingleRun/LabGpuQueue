@@ -120,7 +120,7 @@ namespace LabQueue
         void SetMeter(Reply reply)
         {
             var gpu=reply.gpu;
-            if(!reply.ok || Common.Demo || backgrounded || usageVisible || historyVisible || performanceVisible || updateVisible || agentVisible ||
+            if(!reply.ok || Common.Demo || backgrounded || usageVisible || historyVisible || performanceVisible || updateVisible || releasesVisible || agentVisible ||
                 gpu==null || gpu.error!=null || String.IsNullOrEmpty(gpu.pciBusId)){
                 StopMeter();return;
             }
@@ -226,7 +226,8 @@ namespace LabQueue
         {
             if(Common.ReadOnly())return monitor.Read(localUsage,includeUsage,year);
             return Wire.Call(new Request{op="status",includeUsage=includeUsage,activeOnly=!history,year=year,calendarView=true,mailDetails=true,
-                client=backgrounded?"tray":"desktop",clientVersion=BuildVersion.Value,updateDetails=updateVisible && !backgrounded});
+                client=backgrounded?"tray":"desktop",clientVersion=BuildVersion.Value,updateDetails=updateVisible && !backgrounded,
+                includeReleases=releasesVisible && !backgrounded});
         }
         async void RefreshStatus()
         {
@@ -321,18 +322,21 @@ namespace LabQueue
             if(a.op=="init"){
                 lastSnapshot=null;
                 Post(new {type="init",usageFirst,cwd,machine=Environment.MachineName,user=Environment.UserName,demo=Common.Demo,
+                    releases=ReleaseNote.Catalog,notices=ReadNotices(),
                     installed=Common.InstallRoot!=null,mcpPath=McpEntry(),version=BuildVersion.Value,draft=restored==null?null:restored.draft});
                 SendFrameState();
                 if(!started){started=true;tick.Start();UpdateVisibility();}
                 RefreshStatus();return;
             }
+            if(a.op=="release-mark"){MarkNotice(a.kind,a.id);return;}
             if(a.op=="view"){
                 bool show=a.kind=="usage",history=a.kind=="history",performance=a.kind=="performance",updates=a.kind=="updates",agent=a.kind=="agent";
+                bool releases=a.kind=="releases";
                 int year=show?a.year:0;
-                if(show!=usageVisible || history!=historyVisible || performance!=performanceVisible || updates!=updateVisible || agent!=agentVisible || year!=usageYear){
-                    updateVisible=updates;agentVisible=agent;
+                if(show!=usageVisible || history!=historyVisible || performance!=performanceVisible || updates!=updateVisible || releases!=releasesVisible || agent!=agentVisible || year!=usageYear){
+                    updateVisible=updates;releasesVisible=releases;agentVisible=agent;
                     usageVisible=show;historyVisible=history;performanceVisible=performance;usageYear=year;
-                    if(show || history || performance || updates || agent)StopMeter();
+                    if(show || history || performance || updates || releases || agent)StopMeter();
                     RefreshStatus();
                 }
                 return;

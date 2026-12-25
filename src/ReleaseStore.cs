@@ -25,7 +25,7 @@ namespace LabQueue
     }
     public sealed class UpdatePlan
     {
-        public string target,notes,phase,due,message;
+        public string target,notes,phase,due,message,noticeId;
         public bool desktopOnly;
         public Versions previous;
     }
@@ -129,12 +129,19 @@ namespace LabQueue
             if(target<=new Version(desktopOnly?v.desktop:v.service) || target<new Version(v.desktop))
                 throw new InvalidDataException("请使用比当前版本更新的安装包。");
         }
-        internal ReleaseManifest VerifyFolder(string v)
+        internal ReleaseManifest VerifyManifest(string v)
         {
             string dir=Folder(v);Regular(VersionsDir);Regular(dir);
-            foreach(string name in Metadata.Concat(Payload))Regular(Path.Combine(dir,name));
+            foreach(string name in Metadata)Regular(Path.Combine(dir,name));
             var m=Authenticate(File.ReadAllBytes(Path.Combine(dir,"release.json")),File.ReadAllBytes(Path.Combine(dir,"release.sig")));
             if(m.version!=v)throw new InvalidDataException("目录与签名版本不一致。");
+            return m;
+        }
+        internal ReleaseManifest VerifyFolder(string v)
+        {
+            var m=VerifyManifest(v);
+            string dir=Folder(v);
+            foreach(string name in Payload)Regular(Path.Combine(dir,name));
             foreach(string name in Payload){
                 string file=Path.Combine(dir,name);
                 if(Hash(File.ReadAllBytes(file))!=m.files[name])throw new InvalidDataException("完整性检查失败 "+name);

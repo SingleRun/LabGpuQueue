@@ -196,6 +196,20 @@ namespace LabQueue
                 "real desktop init supplies the local demo path and isolates the Agent configuration");
             await Click("[data-nav=queue]");
             Check(!BoardField<bool>("agentVisible"),"leaving the Agent guide restores normal dashboard polling");
+            var editions=Cli("updates").update;
+            await Click("[data-nav=releases]");
+            await WaitFor(".edition-detail");
+            Check(editions.history.Length>1 && await Js("document.querySelector('.edition-detail h2').textContent.startsWith('v"+editions.client+"') && "+
+                "document.querySelectorAll('[data-release]').length==="+editions.history.Length+" && !document.querySelector('.release-unread,.release-banner')")=="true" &&
+                BoardField<bool>("releasesVisible") && !BoardField<bool>("updateVisible") && !BoardField<Timer>("meterTick").Enabled,
+                "the installed catalog matches CLI history without requesting client inventory or starting a GPU meter");
+            await Js(@"window.chrome.webview.addEventListener('message',e=>{if(e.data.type==='init')window.savedMarks=e.data.notices});
+                for(const kind of ['seen','hidden']) window.chrome.webview.postMessage({op:'release-mark',kind,id:'test-'+kind});
+                window.chrome.webview.postMessage({op:'init'})");
+            await Wait("window.savedMarks?.seen==='test-seen' && window.savedMarks?.hidden==='test-hidden'");
+            Check(File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),"preview-notices.json")),
+                "read and hidden markers survive reinitialization in the isolated local account directory");
+            await Click("[data-nav=queue]");
             await Click("[data-nav=settings]");
             await Fill("renewWindowMinutes","99");
             Check(await Js("!!document.querySelector('.pause-settings [role=alert]')")=="true" &&

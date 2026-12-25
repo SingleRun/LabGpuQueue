@@ -33,9 +33,6 @@
 .release-error{color:var(--red);font-size:13px}
 .planned p,.release-notes{font-size:13px;color:var(--muted);margin:9px 0 14px;overflow-wrap:anywhere;white-space:pre-line}
 .release-notes{background:var(--soft);padding:12px 15px;border-radius:10px;max-height:170px;overflow:auto}
-.release-banner>div{min-width:0;flex:1}
-.release-banner .release-notes{margin:10px 0 0}
-.release-banner .link{white-space:nowrap}
 .load-counts{display:flex;background:var(--soft);border-radius:12px;color:var(--muted);font-size:12px;text-align:center;padding:14px 0}
 .load-counts>div{flex:1}
 .load-counts>div+div{border-left:1px solid var(--line)}

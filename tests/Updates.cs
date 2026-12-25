@@ -114,6 +114,12 @@ namespace LabQueue
                     var publish=new Request{op="update-publish",target=next};
                     using(var q=new Scheduler(dir,new Options(),store)){
                         q.Observe(Gpu.Simulation());
+                        var readHistory=new Request{op="status",includeReleases=true,client="mcp",clientVersion=version};
+                        var archive=q.Handle(alice,readHistory).update;
+                        Check(archive.history.Length>=2 && archive.history[0].version==version && archive.history.All(x=>!String.IsNullOrWhiteSpace(x.notes))
+                            && archive.history.Select(x=>new Version(x.version)).SequenceEqual(archive.history.Select(x=>new Version(x.version)).Distinct().OrderByDescending(x=>x)),
+                            "signed catalog has the current release and distinct history in numeric version order");
+                        Check(archive.clients==null && Op(q,alice,"status").update.history==null,"release history is opt-in and never grants the client inventory");
                         Check(q.Handle(alice,publish).code=="denied" && Op(q,alice,"update-cancel").code=="denied","ordinary users cannot publish or withdraw");
                         var ping=new Request{op="status",clientVersion=version,client="tray",updateDetails=true};
                         Check(q.Handle(alice,ping).update.clients==null,"hide client inventory from ordinary users");
@@ -124,21 +130,30 @@ namespace LabQueue
                         Check(q.Handle(admin,publish).code=="invalid","past schedule rejected");
                         publish.due=DateTime.UtcNow.AddMinutes(30).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'",CultureInfo.InvariantCulture);
                         Check(q.Handle(admin,publish).ok && Op(q,alice,"status").block==null,"future publication leaves dispatch enabled");
+                        var scheduled=q.Handle(alice,readHistory).update;
+                        Check(!String.IsNullOrEmpty(scheduled.noticeId) && scheduled.notes==manifest.notes && scheduled.due==publish.due &&
+                            scheduled.history.All(x=>x.version!=next),"a planned release exposes signed notes without entering history");
                         Check(q.Handle(admin,publish).code=="busy","serialize concurrent publication plans");
                         var first=q.Handle(alice,new Request{op="submit",name="manual",kind="manual"}).task;
                         q.Tick();
                         Check(q.Running.status=="ready","scheduled update still allows a manual reservation");
                         Check(q.Handle(admin,new Request{op="update-cancel",target=next}).ok && store.Plan().phase=="cancelled","administrator can withdraw a schedule");
+                        Check(q.Handle(alice,readHistory).update.history.All(x=>x.version!=next),"withdrawn releases stay out of history");
                         publish.due=null;publish.desktopOnly=true;
                         Check(q.Handle(admin,publish).ok,"publish compatible desktop update");
+                        Check(q.Handle(alice,readHistory).update.noticeId!=scheduled.noticeId,"republishing a withdrawn version gets a fresh reminder");
                         q.Tick();
                         Check(store.Current().desktop==next && store.Current().service==version && q.Running.id==first.id && !q.Drained,
                             "desktop-only pointer change keeps the active reservation and service");
                         Check(q.Handle(alice,ping).update.restart,"stale desktop receives restart signal");
+                        Check(q.Handle(alice,readHistory).update.history.Single(x=>x.version==next).notes==manifest.notes,
+                            "a desktop-only update becomes visible to agents without changing the scheduler");
                         publish.desktopOnly=false;
                         Check(q.Handle(admin,publish).ok,"promote the same desktop version to a full update");
                         q.Tick();
-                        Check(!q.Drained && q.Running.status=="ready" && Op(q,alice,"status").block!=null,"do not drain a reserved slot");
+                        var held=Op(q,alice,"status");
+                        Check(!q.Drained && q.Running.status=="ready" && held.block!=null && held.update.waitingForIdle,
+                            "a reserved slot keeps the scheduler active and identifies the update dispatch block");
                         Check(Op(q,alice,"start",first.id).ok,"an existing reservation may start after publication");
                         q.Tick();
                         Check(!q.Drained && q.Running.status=="running","manual work survives a full update request");
@@ -196,6 +211,9 @@ namespace LabQueue
                             Check(File.Exists(Path.Combine(dir,"bad-start.marker")) && state.tasks.Any(j=>j.id==command.task.id && j.status=="succeeded") &&
                                 state.update.service==next && store.Current().desktop==next && !state.paused,
                                 "recover queue contents overwritten by a failed version without losing the successful experiment");
+                            var released=Wire.Call(new Request{op="status",includeReleases=true}).update.history;
+                            Check(released[0].version==next && released[0].notes==manifest.notes && released.All(x=>x.version!=broken.version),
+                                "rollback preserves the last published release and hides the failed trial");
                             Wire.Query("finish",other.id);
                         }finally{host.TestStop();}
                     }

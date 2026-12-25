@@ -36,7 +36,10 @@ export type TrendPoint = {
 export type Day = {date:string; activeSeconds:number; queueSeconds:number}
 export type Report = {today:string; started:string; warning:string|null; days:Day[]}
 export type ClientView={user:string;kind:string;version:string;session:number;pid:number;online:boolean;lastSeen:string}
+export type ReleaseNote={version:string;date?:string|null;notes?:string|null;tip?:string|null}
+export type NoticeMarkers={seen?:string|null;hidden?:string|null}
 export type UpdateView={
+  noticeId?:string|null;history?:ReleaseNote[]|null;waitingForIdle?:boolean
   service:string;desktop:string;client:string;managed:boolean;restart:boolean;phase:string
   target?:string;notes?:string;due?:string;message?:string;desktopOnly:boolean;clients?:ClientView[]
 }
@@ -47,11 +50,11 @@ export type Snapshot = {
   pauseMinutes:number;renewWindowMinutes:number;defaultPauseMinutes:number;defaultRenewWindowMinutes:number
   manualGraceMinutes:number; maxMinutes:number;mail?:MailView|null
 }
-export type Init = {type:'init'; usageFirst:boolean; machine:string; cwd:string; user:string; demo:boolean; mcpPath?:string|null; installed?:boolean;version?:string;draft?:string}
+export type Init = {type:'init'; usageFirst:boolean; machine:string; cwd:string; user:string; demo:boolean; mcpPath?:string|null; installed?:boolean;version?:string;draft?:string;releases?:ReleaseNote[];notices?:NoticeMarkers}
 export type Response = {ok:boolean; commandHistory?:string[]; cwd?:string; commandLine?:string; revision?:number; message?:string; code?:string; task?:Job; log?:string; mail?:MailView;update?:UpdateView}
 export type Meter = {type:'meter';uuid:string;at:string;load:number}
 export type Packet = Init|Meter|{type:'pause-alert';message:string}|{type:'openUsage'}|{type:'prepareUpdate'}|{type:'window';maximized:boolean;nativeDrag:boolean}|{type:'heartbeat'}|{type:'snapshot';data:Snapshot & Response;year?:number;history?:boolean;backfill?:TrendPoint[]|null}|{type:'reply';seq:number;data:Response}
-export type Page = 'queue'|'history'|'outside'|'usage'|'monitor'|'performance'|'updates'|'agent'|'settings'
+export type Page = 'queue'|'history'|'outside'|'usage'|'monitor'|'performance'|'updates'|'releases'|'agent'|'settings'
 export const waiting=(j:Job)=>j.status==='queued'||j.status==='held'
 export const inSlot=(j:Job)=>j.status==='running'||j.status==='ready'||j.status==='paused'
 export const active=(j:Job)=>waiting(j)||inSlot(j)

@@ -58,6 +58,77 @@ namespace LabQueue
                     d.getBoundingClientRect().bottom<=innerHeight && d.scrollWidth<=d.clientWidth+1;
             })()")=="true",file+" scrolls a long command independently with the personal log and actions in view");
         }
+        static async Task CheckReleaseViews(Reply r,string launcher)
+        {
+            var history=Cli("updates").update.history;
+            var current=history[1].version;
+            var release=history[0];
+            var original=form.ClientSize;
+            Core.PostWebMessageAsJson(json.Serialize(new {type="init",installed=true,version=current,releases=history.Skip(1).ToArray(),
+                usageFirst=false,cwd=@"D:\Experiments\vision",machine="GPU-LAB-01",user="chen",demo=false,mcpPath=launcher}));
+            var u=r.update=new UpdateView{managed=true,service=current,desktop=current,client=current,
+                target=release.version,phase="scheduled",due="2026-12-25T18:00:00.000Z",notes=release.notes,noticeId="plan-a"};
+            await Show(r);await WaitFor("[data-notice=scheduled]");
+            Check(await Js(@"document.querySelector('.release-banner').innerText.includes('12 月 26 日 02:00') &&
+                !!document.querySelector('.release-unread') && !document.querySelector('[data-nav=updates],dialog')")=="true",
+                "a member receives a Beijing-time release preview without a modal or publishing controls");
+            await Save("release-banner");
+            await Click("[data-action=hide-notice]");await Show(r);
+            Check(await Js("!document.querySelector('.release-banner') && !!document.querySelector('.release-unread')")=="true",
+                "hiding a banner survives refresh without reading the release");
+            u.noticeId="plan-b";await Show(r);
+            await Click("[data-action=open-release]");
+            await WaitFor(".edition-detail");
+            Check(await Js(@"document.querySelector('.edition-state').innerText==='即将推送' &&
+                document.querySelector('.edition-content').innerText.includes('排队顺序不变') &&
+                !document.querySelector('.release-unread,[data-action=publish-release]') &&
+                document.querySelectorAll('.edition[aria-current=true]').length===1")=="true",
+                "a fresh publication opens its own notes, marks them read and preserves queue order");
+            await Save("release-upcoming");
+            await Click(".edition-list .edition:nth-of-type(2)");await Show(r);
+            Check(await Js("document.querySelector('.edition-state').innerText==='当前版本' && document.querySelector('.edition-detail h2').textContent.includes('"+current+"')")=="true",
+                "polling leaves the selected historical version in place");
+            await Save("release-history");
+            await Click("[aria-label=浅色模式]");await Save("release-light");await Click("[aria-label=深色模式]");
+            await Click(".edition-list .edition");
+            form.Size=form.MinimumSize;await Task.Delay(220);
+            await Save("release-small");
+            // The signed release notes may be overridden and can legitimately require scrolling.
+            u.notes="版本动态与更新提醒\n查看预告 · 在队列页查看下次推送时间和对实验的影响。\n查看历史 · 在版本动态中回看当前版本和历史说明。\n支持 Agent 查询 · 重新连接 MCP 后，调用 gpu_status 并传入 includeReleases=true 可查看版本历史。";
+            await Show(r);
+            Check(await Js(@"document.querySelector('.edition-tip').getBoundingClientRect().bottom <=
+                document.querySelector('.edition-detail').getBoundingClientRect().bottom+1")=="true",
+                "the scheduled release impact fits with three changes at the minimum window size");
+            u.notes="<img src=x onerror=alert(1)>"+new string('A',1600);await Show(r);
+            Check(await Js(@"(()=>{const d=document.querySelector('.edition-detail'),l=document.querySelector('.edition-list');
+                return d.scrollWidth<=d.clientWidth+1 && d.scrollHeight>d.clientHeight && l.scrollHeight>l.clientHeight &&
+                d.innerText.includes('<img src=x') && !d.querySelector('img') && document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1})()")=="true",
+                "long legacy notes render as plain text and both panes scroll independently in the smallest window");
+            form.ClientSize=original;u.notes=release.notes;u.phase="waiting";await Show(r);
+            Check(await Js("document.querySelector('.edition-state').innerText==='等待空闲'")=="true","a pending plan follows the live switch to waiting");
+            u.waitingForIdle=true;r.block="等待实验释放名额";await Show(r);await Click("[data-nav=queue]");
+            Check(await Js("!!document.querySelector('[data-notice=waiting]') && !document.querySelector('.banner.warn')")=="true",
+                "the waiting banner replaces only the duplicate update dispatch message");
+            u.waitingForIdle=false;r.block="保存队列失败";await Show(r);
+            Check(await Js("document.querySelector('.banner.warn').innerText.includes('保存队列失败')")=="true",
+                "a simultaneous storage failure is still visible while an update waits");
+            r.block=null;await Click("[data-action=open-release]");u.phase="cancelled";await Show(r);
+            Check(await Js("!document.querySelector('[data-release^=plan],.release-unread') && document.querySelector('.edition-state').innerText==='当前版本'")=="true",
+                "withdrawing a selected update returns to the current version");
+            await Click("[data-nav=queue]");u.phase="completed";u.desktop=u.target;u.restart=true;await Show(r);
+            await TextButton(".release-banner button","稍后");await Click("[data-nav=releases]");
+            Check(await Js("!!document.querySelector('[data-action=restart-board]') && !document.querySelector('[data-nav=updates]')")=="true",
+                "a deferred restart remains available in the member release view");
+            await Click("[data-nav=queue]");
+            u.restart=false;u.service=u.client=u.desktop;
+            Core.PostWebMessageAsJson(json.Serialize(new {type="init",installed=true,version=u.client,releases=history,
+                usageFirst=false,cwd=@"D:\Experiments\vision",machine="GPU-LAB-01",user="chen",demo=false,mcpPath=launcher}));
+            await Show(r);await WaitFor("[data-notice=completed]");
+            await Click("[data-action=open-release]");await Click("[data-nav=queue]");await Show(r);
+            Check(await Js("!document.querySelector('.release-banner,.release-unread')")=="true",
+                "reading a completed release clears both the post-update banner and the dot");
+            r.update=null;await Show(r);
+        }
         static async Task Render(string output)
         {
             directory=Directory.CreateDirectory(output).FullName;
@@ -130,6 +201,7 @@ namespace LabQueue
             await Save("board");
             await Click("[aria-label=深色模式]");
             r.admin=false;await Show(r);
+            await CheckReleaseViews(r,launcher);
             await Click("[data-action=open-agent]");
             await WaitFor("[data-page=agent] [data-guide=config]");
             Check(await Js(@"document.querySelector('[data-guide=config]').textContent==="+json.Serialize("codex mcp add lab_gpu_queue -- '"+launcher+"' mcp")+@" &&

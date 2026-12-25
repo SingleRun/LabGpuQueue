@@ -161,6 +161,12 @@ with Session() as c:
     status = c.tool("gpu_status")
     check(status["update"]["client"] == status["update"]["service"] and not status["update"]["managed"]
           and not status["update"]["clients"], "MCP reports its running version without administrator client inventory")
+    history = c.tool("gpu_status", includeReleases=True)["update"]
+    check(not status["update"].get("history") and not history.get("clients")
+          and history["history"][0]["version"] == history["client"]
+          and all(entry["date"] and entry["notes"] for entry in history["history"]),
+          "MCP returns product history on request only, without personal markers or an administrative inventory")
+    c.tool("gpu_status", "invalid", includeReleases="true")
     check(status["monitorCandidates"] == [] and status["gpu"]["gpuUtilization"] is None and
           c.tool("gpu_monitor")["metrics"] == ["gpuUtilization", "memoryPercent", "memoryBusyPercent"],
           "status separates monitor candidates from claims and monitor defaults match the desktop")
