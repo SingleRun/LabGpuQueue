@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState,type ReactNode,type FormEvent} from 'react'
-import {AlertTriangle,Check,ChevronDown,Copy,FolderOpen,Info,Link2,Monitor,RefreshCw,SquareTerminal,X} from 'lucide-react'
+import {AlertTriangle,Check,ChevronDown,Copy,FolderOpen,Info,Link2,Monitor,RefreshCw,SquareTerminal,X,Plus,Trash2} from 'lucide-react'
 import {bindable,editableCommand,inSlot,keyOf,modeLabel,processKind,time,type Job,type ProcessInfo,type Snapshot,type Response} from './model'
 import {Actions,JobTime,Status,type Action} from './Jobs'
 import {call,refresh} from './bridge'
@@ -27,7 +27,7 @@ export function MailDialog({state,close,back=false}:{state:Snapshot;close:()=>vo
   </Modal>
 }
 export type SubmitDraft={mode:Mode;name:string;cwd:string;command:string;showTerminal?:boolean;limit:string;mail:typeof defaultMail;choice:string}
-export type SubmitOptions={job?:Job;process?:ProcessInfo;draft?:SubmitDraft}
+export type SubmitOptions={job?:Job;process?:ProcessInfo;draft?:SubmitDraft;batch?:boolean}
 export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,restart}:{state:Snapshot;options:SubmitOptions;cwd:string;close:()=>void;done:(r:Response)=>void;saveDraft:(v:SubmitDraft|null)=>void;restart?:()=>void}){
   const [mode,change]=useState<Mode>(o.draft?.mode??(o.job||o.process?'adopt':'command'))
   const [name,setName]=useState(o.draft?.name??(o.process&&!o.job?o.process.program+' · PID '+o.process.pid:''))
@@ -72,7 +72,7 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
   return <Modal title={fixed?'认领计算进程':'提交实验'} close={close} locked={busy} explicitClose>
     <form onSubmit={submit} autoComplete="off" className="submit-form">
       {restart&&<div className="banner"><Info/>新版 v{s.update?.desktop} 已就绪<button type="button" className="link push" disabled={busy} onClick={restart}>保存草稿并重启</button></div>}
-      <p className="muted">实验名和提交者对所有用户公开。命令和日志仅本人可见。</p>
+      <p className="muted">进入公共队列后，其他人可见实验名和提交者。命令和日志仅本人可见。</p>
       {!fixed&&<div className="segments modes">
         {([['command','自动执行命令',SquareTerminal],['manual','自行启动',Monitor],['adopt','认领已有进程',Link2]] as const).map(([k,t,Icon])=>
           <button key={k} type="button" aria-pressed={mode===k} onClick={()=>{change(k);fail('')}}><Icon size={16}/>{t}</button>)}
@@ -110,6 +110,105 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
   </Modal>
 }
 
+type BatchDraft={key:number;name:string;mode:'command'|'manual';cwd:string;command:string;limit:string;showTerminal:boolean;mail:typeof defaultMail}
+function batchRow(key:number,cwd:string):BatchDraft{
+  return {key,name:'',mode:'command',cwd,command:'',limit:'0',showTerminal:true,mail:defaultMail}
+}
+function batchIssue(x:BatchDraft,s:Snapshot){
+  if(!x.name.trim())return '请填写实验名'
+  if(x.mode==='command'&&(!x.cwd.trim()||!x.command.trim()))return '请填写工作目录和实验命令'
+  if(!/^\d+$/.test(x.limit)||+x.limit>(s.maxMinutes||525600))return '请填写有效的运行时限'
+  if(mailSelection(x.mail)&&(!s.mail?.bound||!s.mail.enabled))return '请先绑定邮箱或关闭提醒'
+  if(x.mail.finish&&!x.mail.success&&!x.mail.failure&&!x.mail.timeout&&!x.mail.cancelled)return '请选择至少一种结束事件'
+  return ''
+}
+function BatchCommand({row,busy,update}:{row:BatchDraft;busy:boolean;update:(x:Partial<BatchDraft>)=>void}){
+  const history=useCommandHistory(true,row.command,command=>update({command}))
+  return <CommandInput history={history} busy={busy}/>
+}
+export function BatchSubmit({state:s,cwd:initial,close,done}:{state:Snapshot;cwd:string;close:()=>void;done:(r:Response)=>void}){
+  const [rows,setRows]=useState<BatchDraft[]>(()=>[batchRow(0,initial)])
+  const [selected,setSelected]=useState(0),[busy,setBusy]=useState(false),[error,fail]=useState('')
+  const [settings,openSettings]=useState(false)
+  const nextKey=useRef(1),list=useRef<HTMLDivElement>(null)
+  const current=rows[selected]
+  const available=Math.min(50,s.personalQueue?.available??0)
+  const invalid=rows.findIndex(x=>!!batchIssue(x,s))
+  const issue=rows.length>available?'当前还能提交 '+available+' 项，请减少批次或先处理已有实验。':
+    invalid>=0?'第 '+(invalid+1)+' 项'+batchIssue(rows[invalid],s):''
+  useEffect(()=>{
+    const el=list.current?.children[selected]
+    if(el&&list.current){
+      const box=el.getBoundingClientRect(),parent=list.current.getBoundingClientRect()
+      if(box.top<parent.top||box.bottom>parent.bottom)list.current.scrollTop+=box.top-parent.top
+    }
+  },[selected,settings])
+  function update(patch:Partial<BatchDraft>){
+    fail('')
+    setRows(v=>v.map(x=>x.key===current.key?{...x,...patch}:x))
+  }
+  function add(){
+    const item=batchRow(nextKey.current++,current.cwd||initial)
+    setRows(v=>[...v,item]);setSelected(rows.length);fail('')
+  }
+  function remove(i:number){
+    setRows(v=>v.filter((_,n)=>n!==i))
+    setSelected(i<selected?selected-1:Math.min(selected,rows.length-2));fail('')
+  }
+  async function browse(){
+    try{const r=await call('browse',{cwd:current.cwd});if(r.message)update({cwd:r.message})}
+    catch(e){fail((e as Error).message)}
+  }
+  async function submit(e:FormEvent){
+    e.preventDefault();if(issue||busy)return
+    setBusy(true);fail('')
+    try{
+      const items=rows.map(x=>({kind:x.mode,name:x.name.trim(),minutes:Number(x.limit),notify:mailSelection(x.mail),
+        ...(x.mode==='command'?{cwd:x.cwd,command:x.command,showTerminal:x.showTerminal}:{})}))
+      done(await call('submit-batch',{items}))
+    }catch(e){fail((e as Error).message);setBusy(false)}
+  }
+  if(settings)return <MailDialog state={s} close={()=>openSettings(false)} back/>
+  return <Modal title="批量提交实验" close={close} locked={busy} explicitClose>
+    <form onSubmit={submit} autoComplete="off" className="submit-form wide-batch">
+      <p className="muted">按列表顺序提交。每人最多占一个公共排位或 GPU 名额，其余实验在个人队列中等待。</p>
+      <fieldset className="batch-body" disabled={busy}>
+        <div className="batch-nav">
+          <div className="batch-heading">本次实验 <span>{rows.length} / {available}</span></div>
+          <div className="batch-list" ref={list}>{rows.map((x,i)=><div className={'batch-line '+(i===selected?'chosen':'')} key={x.key}>
+            <button type="button" aria-pressed={i===selected} onClick={()=>setSelected(i)}>
+              <span className="batch-num">{i+1}</span>
+              <span className="truncate" title={x.name}>{x.name.trim()||'未命名实验'}<small>{x.mode==='manual'?'自行启动':'命令执行'}{batchIssue(x,s)?' · 待填写':''}</small></span>
+            </button>
+            <button type="button" className="icon tiny" aria-label={'删除第 '+(i+1)+' 项'} disabled={rows.length===1} onClick={()=>remove(i)}><Trash2/></button>
+          </div>)}</div>
+          <button type="button" className="link add-experiment" disabled={rows.length>=available} onClick={add}><Plus/>添加实验</button>
+        </div>
+        <div className="batch-edit" key={current.key}>
+          <div className="segments modes">{([['command','自动执行命令',SquareTerminal],['manual','自行启动',Monitor]] as const).map(([mode,title,Icon])=>
+            <button type="button" key={mode} aria-pressed={current.mode===mode} onClick={()=>update({mode})}><Icon size={16}/>{title}</button>)}</div>
+          <label className="field">实验名<input name="name" value={current.name} onChange={e=>update({name:e.target.value})} maxLength={80} placeholder="进入公共队列后对所有用户可见" required autoFocus/></label>
+          {current.mode==='command'?<>
+            <label className="field">工作目录<div className="inline"><input name="cwd" maxLength={32000} value={current.cwd} onChange={e=>update({cwd:e.target.value})} required/>
+              <button className="btn" type="button" onClick={browse}><FolderOpen/>浏览</button></div></label>
+            <BatchCommand row={current} update={update} busy={busy}/>
+            <div className="terminal-choice"><label className="mail-option"><input type="checkbox" name="showTerminal" checked={current.showTerminal} onChange={e=>update({showTerminal:e.target.checked})}/>显示 CMD 输出窗口</label>
+              <span>输出仍会保存在个人日志中。</span></div>
+          </>:<p className="helper">轮到你后，请在 {s.manualGraceMinutes||10} 分钟内确认开始或认领进程。</p>}
+          <label className="limit">最长运行时间<input name="minutes" type="number" min="0" step="1" max={s.maxMinutes||525600} required value={current.limit} onChange={e=>update({limit:e.target.value})}/>分钟
+            <span>填 0 {s.maxMinutes?'采用管理员上限':current.mode==='manual'?'未绑定时默认 60 分钟':'不设上限'}</span></label>
+          <MailOptions mail={s.mail} manual={current.mode==='manual'} value={current.mail} change={mail=>update({mail})} settings={()=>openSettings(true)}/>
+        </div>
+      </fieldset>
+      <div className="modal-actions">
+        {error?<span role="alert" className="form-error">{error}</span>:
+          <span className="muted">{issue||'全部通过检查后才会一起入队。'}</span>}
+        <button type="submit" className="btn primary" disabled={busy||!!issue}>{busy?'提交中…':'批量提交 '+rows.length+' 项'}</button>
+      </div>
+    </form>
+  </Modal>
+}
+
 export function EditCommand({job,current,close,done}:{job:Job;current?:Job;close:()=>void;done:()=>void}){
   const [original,setOriginal]=useState<{cwd:string;line:string;revision:number}>()
   const [line,setLine]=useState('')
@@ -143,7 +242,7 @@ export function EditCommand({job,current,close,done}:{job:Job;current?:Job;close
       {original?<><label className="field">工作目录<input readOnly value={original.cwd} title={original.cwd}/></label>
         <label className="field">实验命令<textarea name="editCommand" className="mono" value={line}
           autoFocus required spellCheck={false} readOnly={!canEdit||busy} onChange={e=>{setLine(e.target.value);fail('')}}/></label>
-        <div className="helper"><Info/>{current?.status==='paused'?'编辑期间倒计时继续。超时后仍可保存命令，解冻后重新排队。':current?.status==='held'?'保存后任务仍保持冻结。解冻后将从队尾重新排队。':current?.pauseOnTurn?'保存后仍保留排位，轮到时开始倒计时，不会自动执行。':'保存后保留原排位和其他设置。编辑期间仍会正常派发，请在实验开始前保存。'}</div>
+        <div className="helper"><Info/>{current?.status==='paused'?'编辑期间倒计时继续。超时后仍可保存命令，解冻后重新排队。':current?.status==='held'?'保存后保持冻结。解冻后按个人顺序补入公共队尾。':current?.pauseOnTurn?'保存后仍保留排位，轮到时开始倒计时，不会自动执行。':'保存后保留原排位和其他设置。编辑期间仍会正常派发，请在实验开始前保存。'}</div>
       </>:!error&&canEdit&&<p className="muted">正在读取你的实验命令…</p>}
       {(!canEdit||error)&&<div role="alert" className="form-error">{!canEdit?'实验状态已变化，无法再修改命令。':error}</div>}
       <div className="modal-actions">
@@ -224,7 +323,7 @@ export function Confirm({op,job:j,close,run,busy}:{op:string;job:Job;close:()=>v
   const stopping=op==='pause-task'
   const freezing=op==='freeze'
   const name=freezing?'停止命令并冻结':stopping?'暂停任务':op==='start'?'确认开始':op==='finish'?'释放名额':'取消任务'
-  const note=freezing?'原命令仍在运行。冻结会立即终止命令及其子进程，未保存的进度可能丢失。任务将释放 GPU 并移到队尾冻结，保留命令和已有日志。':stopping?'将停止当前命令及其子进程，未保存的训练进度可能丢失。保留命令和日志，继续时将重新执行。每轮保留 GPU '+j.pauseMinutes+' 分钟，最后 '+j.renewWindowMinutes+' 分钟可续钟。再次暂停沿用剩余时间。':
+  const note=freezing?'原命令仍在运行。冻结会立即终止命令及其子进程，未保存的进度可能丢失。任务将释放 GPU 并移到个人队尾冻结，保留命令和已有日志。':stopping?'将停止当前命令及其子进程，未保存的训练进度可能丢失。保留命令和日志，继续时将重新执行。每轮保留 GPU '+j.pauseMinutes+' 分钟，最后 '+j.renewWindowMinutes+' 分钟可续钟。再次暂停沿用剩余时间。':
     op==='start'?'请确认你已自行启动实验。未绑定进程时请主动释放名额，本次最长保留 '+(j.timeLimitMinutes||60)+' 分钟。':
     op==='finish'?'释放后队列将继续派发。自行启动的程序会继续运行。':
     j.kind==='manual'?'仅取消登记，自行启动的计算进程会继续运行。':j.status==='running'||j.commandRunning?'这会终止正在运行的实验及其子进程。':'该任务将从候排列表中移除。'

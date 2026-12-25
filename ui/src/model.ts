@@ -4,6 +4,7 @@ export type MailView={
   test?:string|null;challenge?:string|null;expires?:string|null;feedback?:string|null;demoCode?:string|null;warning?:string|null
 }
 export type Job = {
+  personal?:boolean;personalPosition?:number|null
   pauseOnTurn:boolean; pauseUntil:string|null; pauseExpired:boolean; attempt:number
   pauseMinutes:number; renewWindowMinutes:number; extensionCount:number; previousRunMs:number; runSince:string|null
   commandRunning?:boolean; commandRevision?:number|null; pauseCause?:'failed'|'timed_out'|'interrupted'|null
@@ -43,7 +44,9 @@ export type UpdateView={
   service:string;desktop:string;client:string;managed:boolean;restart:boolean;phase:string
   target?:string;notes?:string;due?:string;message?:string;desktopOnly:boolean;clients?:ClientView[]
 }
+export type PersonalQueueInfo={count:number;limit:number;available:number;paused:boolean;continueOnFailure:boolean}
 export type Snapshot = {
+  personalQueue?:PersonalQueueInfo|null
   update?:UpdateView|null;
   mode:'service'|'demo'|'readonly'; user:string; admin:boolean; paused:boolean;
   tasks:Job[]; gpu:Gpu|null; block:string|null; candidates:ProcessInfo[]|null; monitorCandidates?:ProcessInfo[]|null; usage:Report|null;
@@ -101,7 +104,7 @@ export function pauseHint(j:Job){
   const start=j.status==='queued'?'保留排位，轮到你时才开始倒计时，暂不启动实验。':
     j.kind==='command'?'确认后停止本次执行及子进程。未保存的进度可能丢失，继续时重新执行命令。':
     '立即保留 GPU 名额，暂停空闲检测。请自行控制外部程序。'
-  return start+'每轮可保留 '+j.pauseMinutes+' 分钟，最后 '+j.renewWindowMinutes+' 分钟可反复续钟。同一轮再次暂停沿用剩余时间。超时释放名额，任务移至队尾冻结，解冻后重新排队。'
+  return start+'每轮可保留 '+j.pauseMinutes+' 分钟，最后 '+j.renewWindowMinutes+' 分钟可反复续钟。同一轮再次暂停沿用剩余时间。到期释放名额，任务移至个人队尾冻结，后续实验暂停补位。'
 }
 export function time(date:string|null,full=false) {
   if(!date)return '—'

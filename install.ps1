@@ -97,6 +97,10 @@ function Get-QueueStatus {
     if ($code -ne 0 -or !$reply.ok) {throw "无法验证服务状态。$($reply.message)"}
     return $reply
 }
+function Test-QueueHasWork($State) {
+    if ($State.PSObject.Properties['hasUnfinishedTasks'] -and $State.hasUnfinishedTasks) {return $true}
+    return @($State.tasks | Where-Object { $_.status -in @('running','ready','paused','queued','held') }).Count -gt 0
+}
 function Wait-QueueConnection([string]$Expected,[int]$Seconds=12) {
     $deadline=[DateTime]::UtcNow.AddSeconds($Seconds)
     $reason='服务尚未就绪。'
@@ -209,13 +213,13 @@ if ($Uninstall -and -not $CheckOnly) {
             if ($state.PSObject.Properties['update'] -and $state.update -and $state.update.phase -in 'scheduled','waiting','checking') {
                 throw '存在更新计划，请先撤回或等待更新完成。'
             }
-            if (@($state.tasks | Where-Object { $_.status -in @('running','ready','queued','held') }).Count) {
-                throw '仍有任务运行或排队，请在队列清空后再卸载。'
+            if (Test-QueueHasWork $state) {
+                throw '仍有未结束的实验，请先让各账号处理公共和个人队列中的任务，包括暂停和冻结的任务。'
             }
             $null=& $cli pause --json
             if ($LASTEXITCODE -ne 0) {throw '暂停派发失败。'}
             $confirmed=Get-QueueStatus
-            if (@($confirmed.tasks | Where-Object { $_.status -in @('running','ready','queued','held') }).Count) {
+            if (Test-QueueHasWork $confirmed) {
                 if (-not $state.paused) { $null=& $cli resume --json }
                 throw '有新实验进入队列，未卸载。'
             }

@@ -126,10 +126,10 @@ with Session() as c:
     check(c.init("2099-01-01") == "2025-11-25" and c.rpc("ping")["result"] == {},
           "version negotiation, ping and silent notifications")
     tools = c.rpc("tools/list")["result"]["tools"]
-    names = {"gpu_status", "gpu_submit", "gpu_command", "gpu_edit_command", "gpu_wait", "gpu_get", "gpu_claim",
+    names = {"gpu_status", "gpu_submit_batch", "gpu_queue", "gpu_submit", "gpu_command", "gpu_edit_command", "gpu_wait", "gpu_get", "gpu_claim",
              "gpu_manage", "gpu_cancel", "gpu_logs", "gpu_usage", "gpu_monitor"}
     check({t["name"] for t in tools} == names and all(t["inputSchema"]["additionalProperties"] is False for t in tools),
-          "twelve tools with strict schemas and no service administration")
+          "fourteen tools with strict schemas and no service administration")
     instructions = c.instructions
     help_text = {t["name"]: t["description"] for t in tools}
     for source, text in (("initialize", instructions), ("gpu_edit_command", help_text["gpu_edit_command"])):
@@ -191,6 +191,43 @@ with Session() as c:
                   {"address": "other@example.invalid"}, {"mailSecret": "invalid"}):
         c.tool("gpu_submit", "invalid", kind="manual", name="invalid", **props)
     c.tool("gpu_claim", "invalid", id="a"*16, pid=123, instance="0"*16, notifyOnReady=True)
+    batch = [{"kind": "manual", "name": "基线"},
+             {"kind": "command", "name": "评估", "command": ["whoami.exe"], "cwd": str(work),
+              "showTerminal": False, "finishEvents": ["failed"]},
+             {"kind": "manual", "name": "复核", "notifyOnReady": True}]
+    for invalid in ([], batch * 17, [batch[0], None], [batch[0], dict(batch[1], user="other")],
+                    [batch[0], dict(batch[1], command="whoami")]):
+        c.tool("gpu_submit_batch", "invalid", tasks=invalid)
+    c.tool("gpu_submit_batch", "bad_command", tasks=[batch[0], dict(batch[1], command=["gpuq-missing-test-xyz.exe"])])
+    check(not c.tool("gpu_status")["tasks"], "invalid batches never leave a public or private task behind")
+    result = c.tool("gpu_submit_batch", tasks=batch)
+    head, second, third = result["tasks"]
+    check(head["position"] == 1 and not head["personal"] and second["personalPosition"] == 1
+          and third["personalPosition"] == 2 and not second["showTerminal"] and second["notify"]["failure"]
+          and third["notify"]["ready"] and result["personalQueue"]["count"] == 2,
+          "batch preserves input order, launch modes and individual notification and terminal choices")
+    private = c.tool("gpu_queue", paused=True, continueOnFailure=True)
+    check(private["personalQueue"]["paused"] and cli("queue")["personalQueue"]["continueOnFailure"] and
+          [t["id"] for t in private["tasks"]] == [second["id"], third["id"]],
+          "CLI sees MCP changes to the same private list and policy")
+    c.tool("gpu_manage", "invalid", id=third["id"], action="move-to")
+    c.tool("gpu_manage", "invalid_state", id=head["id"], action="move-to", position=1)
+    c.tool("gpu_manage", id=third["id"], action="move-to", expectedPosition=2, position=1)
+    c.tool("gpu_manage", "conflict", id=third["id"], action="move-to", expectedPosition=2, position=1)
+    check(cli("queue")["tasks"][0]["id"] == third["id"] and
+          cli("move-to", second["id"], "1")["task"]["personalPosition"] == 1 and
+          c.tool("gpu_queue")["tasks"][0]["id"] == second["id"], "MCP and CLI reordering is synchronized")
+    c.tool("gpu_cancel", id=head["id"], confirm=True)
+    stopped = c.tool("gpu_wait", id=second["id"], until="turn", seconds=2)
+    check(stopped["needsAttention"] and not stopped["finished"] and not stopped["waitTimedOut"]
+          and stopped["task"]["personal"], "a paused private queue releases the waiting agent immediately")
+    c.tool("gpu_manage", id=second["id"], action="freeze")
+    resumed = c.tool("gpu_queue", paused=False, continueOnFailure=False)
+    check(len(resumed["tasks"]) == 1 and resumed["tasks"][0]["status"] == "held"
+          and cli("get", third["id"])["task"]["position"] == 1 and not resumed["personalQueue"]["paused"],
+          "resuming promotion skips the frozen item and grants exactly one public place")
+    for row in (second, third):
+        c.tool("gpu_cancel", id=row["id"], confirm=True)
     job = c.tool("gpu_submit", kind="manual", name="交互实验 · 甲", notifyOnReady=True,
                  notifyOnFinish=True)["task"]
     check(job["notify"] == {"success": True, "failure": True, "timeout": True, "cancelled": False, "ready": True},
@@ -207,8 +244,10 @@ with Session() as c:
     c.tool("gpu_manage", id=jid, action="resume-task")
     c.tool("gpu_manage", id=jid, action="move-last")
     c.tool("gpu_manage", id=jid, action="hold")
-    dupe = c.tool("gpu_submit", "already_queued", name="duplicate", kind="manual")
-    check(dupe["task"]["id"] == jid and dupe["task"]["status"] == "held", "one shared waiting quota, even on hold")
+    dupe = c.tool("gpu_submit", name="duplicate", kind="manual")
+    check(not dupe["task"]["personal"] and dupe["task"]["position"] == 1,
+          "a frozen personal task is skipped so the next experiment can use the free public place")
+    c.tool("gpu_cancel", id=dupe["task"]["id"], confirm=True)
     c.tool("gpu_manage", id=jid, action="unhold")
     waited = c.tool("gpu_wait", id=jid, seconds=1)
     check(waited["waitTimedOut"] and waited["task"]["id"] == jid, "bounded wait preserves the queued task")
@@ -339,7 +378,7 @@ with Session() as c:
           next(t["description"] for t in listed["tools"] if t["name"] == "gpu_edit_command") == help_text["gpu_edit_command"],
           "discovery and initialization publish identical command editing guidance")
     called = c.rpc("tools/call", _meta=meta, name="gpu_status", arguments={})["result"]
-    check(version in discover["supportedVersions"] and len(listed["tools"]) == 12 and called["resultType"] == "complete"
+    check(version in discover["supportedVersions"] and len(listed["tools"]) == 14 and called["resultType"] == "complete"
           and called["structuredContent"]["paused"], "per-request version, discovery and tool calls")
     meta["io.modelcontextprotocol/protocolVersion"] = "unknown"
     check(c.rpc("tools/list", _meta=meta)["error"]["code"] == -32022, "unsupported per-request version reported")

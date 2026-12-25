@@ -18,7 +18,10 @@ namespace LabQueue
             if(!caller.Admin)return Reply.Fail("denied","仅提升权限的管理员可以修改调度设置。");
             if(!ValidPolicy(req.pauseMinutes,req.renewWindowMinutes))
                 return Reply.Fail("invalid","保留时长为 1 至 1440 分钟。续钟窗口至少 1 分钟且不得超过保留时长。");
-            if(req.previousPauseMinutes!=config.pauseMinutes || req.previousRenewWindowMinutes!=config.renewWindowMinutes)
+            if(req.personalLimit.HasValue && (req.personalLimit<1 || req.personalLimit>Options.MaxPersonalLimit))
+                return Reply.Fail("invalid","个人队列上限应为 1 至 200。");
+            if(req.previousPauseMinutes!=config.pauseMinutes || req.previousRenewWindowMinutes!=config.renewWindowMinutes ||
+                (req.personalLimit.HasValue && req.previousPersonalLimit!=config.personalLimit))
                 return Reply.Fail("conflict","另一位管理员已修改设置，请重新读取后再编辑。");
             var file=Path.Combine(Path.GetDirectoryName(path),"config.json");
             var tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -27,6 +30,7 @@ namespace LabQueue
                 var data=Common.Parse<Dictionary<string,object>>(File.Exists(file)?File.ReadAllText(file,Common.Utf8):Common.Json(config));
                 data["pauseMinutes"]=req.pauseMinutes;
                 data["renewWindowMinutes"]=req.renewWindowMinutes;
+                if(req.personalLimit.HasValue)data["personalLimit"]=req.personalLimit.Value;
                 var bytes=Common.Utf8.GetBytes(Common.Json(data));
                 using(var writer=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 {writer.Write(bytes,0,bytes.Length);writer.Flush(true);}
@@ -36,6 +40,7 @@ namespace LabQueue
             finally {try {File.Delete(tmp);}catch(IOException){}catch(UnauthorizedAccessException){}}
             config.pauseMinutes=req.pauseMinutes;
             config.renewWindowMinutes=req.renewWindowMinutes;
+            if(req.personalLimit.HasValue)config.personalLimit=req.personalLimit.Value;
             return new Reply{pauseMinutes=config.pauseMinutes,renewWindowMinutes=config.renewWindowMinutes,message="调度设置已保存"};
         }
 
@@ -164,6 +169,7 @@ namespace LabQueue
         void Freeze(Record j,bool expired)
         {
             bool stoppedCommand=j.timeoutRunning;
+            if(expired)PauseFollowing(j);
             if(j.status=="paused")
             {
                 AccountSegment(j,DateTime.UtcNow);
@@ -174,8 +180,9 @@ namespace LabQueue
             j.pid=j.terminalPid=null;j.instance=j.program=null;j.claim=null;
             j.turnMail=null;
             j.pauseExpired=expired;
-            j.reason=(expired?"保留时间已到，":"")+(stoppedCommand?"已停止超时命令及子进程，":"")+"任务已冻结。解冻后将从队尾重新排队。";
-            ToBack(j,"held");
+            j.reason=(expired?"保留时间已到，":"")+(stoppedCommand?"已停止超时命令及子进程，":"")+"已冻结在个人队列中。";
+            if(j.personal)j.status="held";
+            else {j.personal=true;ToBack(j,"held");}
         }
         bool ExpirePause()
         {
@@ -188,26 +195,31 @@ namespace LabQueue
             if(j==null)return Reply.Fail("not_found","没有该任务，或记录已过期。");
             if(j.sid!=caller.Sid)return Reply.Fail("denied","只能调整自己的任务。");
             var invalid=Reply.Fail("invalid_state","任务状态已变化，请刷新后再操作。");
+            if(req.expectedPersonal.HasValue && j.personal!=req.expectedPersonal.Value)return invalid;
             if(req.expectedAttempt.HasValue && j.attempt!=req.expectedAttempt)return invalid;
             if(req.expectedCommandRunning.HasValue && req.expectedCommandRunning!=j.CommandRunning)return invalid;
             if(req.expectedPauseUntil!=null && req.expectedPauseUntil!=j.pauseUntil)return invalid;
             switch(req.op)
             {
+                case "move-to":return Reorder(caller,j,req,reply);
                 case "move-last":
+                    if(j.personal && j.Pending){
+                        req.position=PrivateJobs(caller.Sid).Count;
+                        return Reorder(caller,j,req,reply);
+                    }
                     if(j.status!="queued")return invalid;
                     ToBack(j,"queued");break;
                 case "hold":case "freeze":
                     if(j.status!="queued" && (j.status!="paused" || req.op=="hold"))return invalid;
                     if(j.timeoutRunning && !req.confirmStop)
                         return Reply.Fail("confirm_stop","冻结将停止仍在运行的超时命令及子进程。请先确认已保存进度。");
-                    Freeze(j,false);reply.message="已冻结，解冻后将从队尾排队。";break;
+                    Freeze(j,false);reply.message="已冻结到个人队列，调度会跳过该任务。";break;
                 case "unhold":case "unfreeze":
                     if(j.status!="held")return invalid;
-                    if(state.jobs.Any(other=>other.sid==j.sid && other.status=="queued"))
-                        return Reply.Fail("already_queued","已有另一项实验在排队，暂时无法解冻。");
                     j.reason=j.pauseCause=null;j.exitCode=null;j.pauseExpired=false;
                     if(!j.Manual && caller.Session>0)j.session=caller.Session;
-                    ToBack(j,"queued");reply.message="已解冻，已加入队尾。";break;
+                    j.status="queued";
+                    reply.message=PausedFor(j.sid)?"已解冻，个人队列仍暂停补位。":"已解冻，将按队列顺序补位。";break;
                 case "pause-task":
                     if(j.status=="queued" && !j.pauseOnTurn)
                     {

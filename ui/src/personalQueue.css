@@ -1,0 +1,60 @@
+.personal .panel-title,.jobs .panel-title{flex-wrap:wrap}
+.my-queue-link,.jobs [data-action=batch-submit],.personal .panel-title .link{gap:5px}
+.my-queue-link.stopped{color:var(--amber)}
+.personal{scroll-margin-top:14px}
+.personal .panel-title .count{font-variant-numeric:tabular-nums;white-space:nowrap}
+.private-label,.private-state,.private-actions,.grip,.queue-alert,.queue-options label,.batch-line{display:flex;align-items:center;gap:6px}
+.private-label,.private-state,.private-kind,.grip,.queue-options p{font-size:12.5px;color:var(--muted)}
+.private-label svg,.private-state svg,.private-actions svg,.grip svg,.queue-alert svg,.batch-line svg{width:15px;height:15px}
+.private-state.frozen,.queue-alert{color:var(--amber)}
+.queue-toggle.btn{min-height:32px;padding:0 12px}
+.personal .form-error,.queue-alert,.queue-options{margin:0 21px 15px}
+.queue-alert,.queue-options{font-size:13px;border-radius:10px;padding:12px 14px;line-height:1.6}
+.queue-alert{background:var(--peach)}
+.queue-options{border:1px solid var(--line);background:var(--soft)}
+.queue-options legend{font-weight:600;color:var(--ink);padding:0 5px}
+.queue-options label{display:inline-flex;margin:0 18px 4px 0;cursor:pointer;gap:7px}
+.queue-options input{width:15px;height:15px;accent-color:var(--blue)}
+.personal-row{display:grid;grid-template-columns:52px minmax(0,1fr) 14% 158px 94px;align-items:center;gap:9px;min-height:53px;padding:0 18px;border-top:1px solid var(--fine);cursor:pointer}
+.personal-row:hover,.personal-row.chosen{background:var(--hover)}
+.personal-row.drop{background:var(--tint);box-shadow:inset 3px 0 var(--blue)}
+.personal-row .job-name{font-size:13.5px;font-weight:550;color:var(--ink);justify-content:flex-start}
+.grip{font-variant-numeric:tabular-nums;user-select:none}
+.grip[draggable=true]{cursor:grab}
+.grip[draggable=true]:active{cursor:grabbing;color:var(--blue-ink)}
+.grip svg{color:var(--sub);height:20px}
+.private-actions{justify-content:flex-end;gap:2px}
+.private-actions .icon:disabled{opacity:.3}
+.private-actions .icon:last-child svg{width:19px;height:19px}
+.personal .table-note{border-top:1px solid var(--fine);min-height:46px;flex-wrap:wrap}
+.personal .table-note .link{font-size:12.5px}
+.personal:not(:has(.personal-row)) .table-note{border:0;padding-top:0;min-height:34px}
+dialog:has(.wide-batch){width:min(838px,calc(100vw - 40px))}
+.batch-body{display:grid;grid-template-columns:minmax(195px,31%) minmax(0,1fr);gap:22px;margin:18px 0 0;border:0;padding:0;min-width:0}
+.batch-nav{display:flex;flex-direction:column;gap:7px;min-width:0;padding:12px 8px 8px;background:var(--soft);border-radius:13px}
+.batch-heading{display:flex;align-items:center;justify-content:space-between;padding:0 8px 4px;font-weight:600;font-size:13px}
+.batch-heading span,.batch-num{font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.batch-list{min-height:112px;flex:1 0 0;overflow:auto;scrollbar-width:thin}
+.batch-line{gap:0;padding-right:5px;border-radius:9px;margin-bottom:4px;font-size:13px}
+.batch-line:hover{background:var(--hover)}
+.batch-line.chosen{background:var(--tint)}
+.batch-line>button:first-child{min-height:55px;flex:1;min-width:0;justify-content:flex-start;color:var(--text);text-align:left;padding:5px 1px 5px 7px;gap:7px}
+.batch-line.chosen>button:first-child,.batch-line.chosen .batch-num{font-weight:600;color:var(--blue-ink)}
+.batch-num{min-width:18px;text-align:center}
+.batch-line small{display:block;font-weight:400;color:var(--muted);font-size:11.5px;margin-top:2px}
+.batch-line .icon,.wide-batch .modal-actions .btn{flex:none}
+.add-experiment{min-height:35px;gap:5px;border-top:1px solid var(--line);padding-top:7px}
+.batch-edit{min-width:0}
+.batch-edit .modes{margin:0}
+.wide-batch .modal-actions{justify-content:space-between}
+.wide-batch .modal-actions .form-error{margin:0;overflow-wrap:anywhere}
+@media(max-width:800px){
+  .batch-body{grid-template-columns:175px minmax(0,1fr);gap:14px}
+  .wide-batch .limit{flex-wrap:wrap}
+}
+@media(max-width:980px){
+  .personal-row{grid-template-columns:46px minmax(0,1fr) 146px 92px;padding-inline:14px}
+  .private-kind{display:none}
+  .private-label{font-size:12px}
+  .personal .panel-title{gap:9px}
+}

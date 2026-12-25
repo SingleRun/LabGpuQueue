@@ -66,8 +66,11 @@ namespace LabQueue
             {
                 var all=new Reply[20];
                 Parallel.For(0,all.Length,i=>all[i]=queue.Handle(User("a",i+1),Add("test "+i)));
-                Check(all.Count(x=>x.ok)==1 && all.Count(x=>x.code=="already_queued")==19,"concurrent same SID, multiple sessions, one waiting task");
-                var j=all.Single(x=>x.ok).task;
+                Check(all.All(x=>x.ok) && all.Count(x=>x.task.position==1)==1 &&
+                    all.Where(x=>x.task.personal).Select(x=>x.task.personalPosition.Value).OrderBy(i=>i).SequenceEqual(Enumerable.Range(1,19)),
+                    "concurrent same SID across sessions gets just one public place and a single ordered private list");
+                var j=all.Single(x=>!x.task.personal).task;
+                foreach(var extra in all.Where(x=>x.task.personal))Op(queue,a,"cancel",extra.task.id);
                 Check(j.timeLimitMinutes==30 && j.position==1,"runtime cap and position");
                 first=j.id;
                 Check(queue.Handle(b,new Request{op="cancel",id=first}).code=="denied","other users cannot cancel");
@@ -104,12 +107,12 @@ namespace LabQueue
                 Check(queue.Handle(a,new Request{op="edit-command",id=first,revision=1,payload="late"}).code=="invalid_state" &&
                     running.payload==live.payload,"dispatch between reading and saving prevents a late edit");
                 Check(queue.Handle(a,Add("a2")).ok,"one running and one waiting allowed");
-                Check(queue.Handle(a,Add("a3")).code=="already_queued","second waiting task rejected while running");
+                Check(queue.Handle(a,Add("a3")).task.personalPosition==2,"additional waiter stays private while running");
                 waiter=queue.Handle(b,Add("b1")).task.id;queue.Handle(c,Add("c1"));
-                Check(String.Join(",",queue.Waiting().Select(x=>x.name))=="b1,a2,c1","skip immediate repeat with other users waiting");
+                Check(String.Join(",",queue.Waiting().Select(x=>x.name))=="b1,c1","skip immediate repeat with other users waiting");
                 Check(queue.Handle(a,new Request {op="get",id=waiter}).task.position==1,"reported position reflects dispatch order");
                 var changed=queue.Handle(b,new Request{op="edit-command",id=waiter,revision=0,payload="revised"});
-                Check(changed.ok && changed.task.position==1 && String.Join(",",queue.Waiting().Select(x=>x.name))=="b1,a2,c1",
+                Check(changed.ok && changed.task.position==1 && String.Join(",",queue.Waiting().Select(x=>x.name))=="b1,c1",
                     "editing leaves multi-user fairness and order untouched");
                 Check(queue.Handle(admin,new Request {op="pause"}).paused,"admin pauses new dispatches");
                 Check(queue.Handle(admin,new Request {op="cancel",id=queue.Waiting().Last().id}).ok,"admin cancellation");
@@ -119,7 +122,7 @@ namespace LabQueue
             File.Copy(Path.Combine(temp,"snapshot.json"),Path.Combine(temp,"queue.json"),true);
             using(var queue=new Scheduler(temp,cfg))
             {
-                Check(queue.state.paused && queue.Waiting().Count==2 && queue.Waiting()[0].id==waiter,"restart preserves pause and waiting order");
+                Check(queue.state.paused && queue.Waiting().Count==1 && Op(queue,a,"status").personalQueue.count==2 && queue.Waiting()[0].id==waiter,"restart preserves pause and waiting order");
                 var interrupted=Op(queue,a,"get",first).task;
                 Check(interrupted.status=="paused" && interrupted.pauseCause=="interrupted" && !interrupted.commandRunning &&
                     interrupted.remainingSeconds>1195 && interrupted.canEditCommand && Op(queue,a,"read-command",first).payload!=null,
@@ -388,7 +391,7 @@ namespace LabQueue
                 first=q.Handle(a,Manual("a")).task.id;
                 var bj=q.Handle(b,Add("b")).task;
                 second=bj.id;
-                Check(bj.position==1,"fair rotation before a voluntary deferral");
+                Check(bj.position==2,"a later arrival cannot displace an existing public place");
                 Check(Op(q,a,"move-last",second).code=="denied" && Op(q,c,"hold",second).code=="denied","only the owner can defer or hold a task");
                 var moved=Op(q,b,"move-last",second);
                 Check(moved.task.position==2 && moved.task.submittedAt==bj.submittedAt && q.Waiting().Last().id==second &&
@@ -396,8 +399,10 @@ namespace LabQueue
                 q.Handle(c,Manual("c"));
                 Check(Op(q,c,"move-last",q.Waiting().Single(j=>j.sid==c.Sid).id).task.position==3,"owner can move to end with several waiters");
                 Check(Op(q,b,"hold",second).task.status=="held" && q.Waiting().Count==2,"held task does not participate in dispatch");
-                Check(q.Handle(b,Manual("b2")).code=="already_queued","paused and command/manual tasks share one SID quota");
-                Check(Op(q,b,"move-last",second).code=="invalid_state","a held task cannot be reordered until resumed");
+                var replacement=q.Handle(b,Manual("b2")).task;
+                Check(replacement.position==3,"a frozen experiment does not block a new public position");
+                Check(Op(q,b,"move-last",second).task.personalPosition==1,"a held task stays private when moved");
+                Op(q,b,"cancel",replacement.id);
             }
             using(var q=new Scheduler(dir,conf))
             {
@@ -516,11 +521,12 @@ namespace LabQueue
                 Check(q.Running.id==second && frozen.status=="held" && frozen.pauseExpired && frozen.position==null &&
                     frozen.endedAt==null && frozen.exitCode==null && Op(q,owner,"read-command",first).payload=="changed while paused",
                     "expiry dispatches the next SID and freezes the original ID and command without a finish event");
-                Check(Op(q,owner,"unfreeze",first).code=="already_queued" && q.Handle(owner,Add("third")).code=="already_queued",
-                    "auto-freeze with a second waiter never creates two runnable jobs for one account");
+                Check(Op(q,owner,"status").personalQueue.paused && Op(q,owner,"get",spare.id).task.personalPosition==1 &&
+                    q.Waiting().All(x=>x.sid!=owner.Sid),"expiry suspends subsequent jobs for this account only");
                 Op(q,owner,"cancel",spare.id);
                 var last=q.Handle(admin,Manual("ahead")).task;
-                Check(Op(q,admin,"unfreeze",first).code=="denied" && Op(q,owner,"unfreeze",first).task.position==2 &&
+                q.Handle(owner,new Request{op="personal-queue",queuePaused=false});
+                Check(Op(q,admin,"unfreeze",first).code=="not_found" && Op(q,owner,"unfreeze",first).task.position==2 &&
                     q.Waiting()[0].id==last.id && !q.Waiting()[1].pauseOnTurn,"only owner may thaw at the current tail");
                 Op(q,owner,"freeze",first);
                 bool failedPause;
@@ -736,7 +742,9 @@ namespace LabQueue
                     var pending=q.Handle(me,Adopt(p)).task;
                     Check(pending.position==2 && q.Running==null && Op(q,me,"status").gpu.outside.Count==1,
                           "a busy queue accepts a claim in order and leaves outside warnings visible");
-                    Check(q.Handle(me,Manual("again")).code=="already_queued","pending claim uses one waiting slot");
+                    var extra=q.Handle(me,Manual("again")).task;
+                    Check(extra.personalPosition==1 && !extra.position.HasValue,"a pending claim keeps further submissions private");
+                    Op(q,me,"cancel",extra.id);
                     q.Tick();Check(q.Running.id==front.id,"a claim cannot overtake another user's reservation");
                     Op(q,other,"finish",front.id);q.Tick();
                     Check(q.Running.id==pending.id && q.Running.pid==p.pid && Op(q,me,"status").gpu.outside.Count==0,"automatic adoption when the claimant's turn arrives");
@@ -885,6 +893,9 @@ namespace LabQueue
                 "private history persists original quotes and spacing, promotes duplicates and rejects unsafe input");
             Check(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains("whoami.exe"),
                 "personal command history uses an encrypted file");
+            history.RememberBatch(new[]{"cmd1","whoami.exe","cmd2","cmd1","bad\nline"});
+            Check(history.Read().SequenceEqual(new[]{"cmd1","cmd2","whoami.exe",line}),
+                "a batch history write keeps the newest occurrence of each single-line command");
             for(int i=0;i<CommandHistory.Capacity+3;i++)history.Remember("test "+i);
             var recent=history.Read();
             Check(recent.Length==CommandHistory.Capacity && recent.First()=="test 52" && recent.Last()=="test 3",
@@ -932,7 +943,7 @@ namespace LabQueue
             Directory.CreateDirectory(temp);
             try
             {
-                SharedPipeAccess();Fairness(temp); Metrics(temp); Arguments(); CommandHistoryTests(temp); Adjust(temp); PauseTests(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
+                SharedPipeAccess();Fairness(temp);PersonalQueueTests(temp); Metrics(temp); Arguments(); CommandHistoryTests(temp); Adjust(temp); PauseTests(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
                 UpdateTests(temp);
                 Console.WriteLine("{0} checks passed.",checks);return 0;
             }

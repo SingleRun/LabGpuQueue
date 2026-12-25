@@ -19,7 +19,7 @@ export function Updates({state:s,connected,restart}:{state:Snapshot;connected:bo
   const online=clients.filter(c=>c.online)
   const waiting=['scheduled','waiting','checking'].includes(u.phase)
   const running=s.tasks.find(inSlot)
-  const count=s.tasks.filter(j=>j.status==='queued'||j.status==='held').length
+  const count=s.tasks.filter(j=>j.status==='queued'&&!j.personal).length
   const selectedRelease=selected?.release
   const due=policy==='schedule'&&date?new Date(date+':00+08:00'):null
   const disabled=!connected||busy

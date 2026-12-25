@@ -18,6 +18,10 @@ namespace LabQueue
         public string op,id,command,cwd,name,instance,kind;
         public int minutes,pid,seq,year,sidebar;
         public int? revision,expectedAttempt;
+        public int position;
+        public int? expectedPosition,personalLimit,previousPersonalLimit;
+        public bool? queuePaused,continueOnFailure,expectedPersonal;
+        public DesktopAction[] items;
         public bool confirmStop;
         public bool? expectedCommandRunning;
         public string expectedPauseUntil;
@@ -272,12 +276,30 @@ namespace LabQueue
                     if(a.kind=="manual")return Wire.Call(new Request{op="submit",kind="manual",name=a.name,minutes=a.minutes,notify=a.notify});
                     if(a.kind!="command")return Reply.Fail("invalid","请选择启动方式。");
                     return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify,a.showTerminal,a.command);
+                case "submit-batch":
+                    if(a.items==null || a.items.Length<1 || a.items.Length>50)return Reply.Fail("invalid","一次请提交 1 至 50 个实验。");
+                    var jobs=new List<Submission>();var lines=new List<string>();
+                    foreach(var item in a.items){
+                        if(item==null || (item.kind!="manual" && item.kind!="command"))return Reply.Fail("invalid","请选择命令执行或自行启动。");
+                        if(item.kind=="manual")jobs.Add(new Submission{kind="manual",name=item.name,minutes=item.minutes,notify=item.notify});
+                        else{
+                            try{jobs.Add(Submitter.Prepare(item.name,(item.cwd??"").Trim().Trim('"'),Native.Split(item.command),
+                                item.minutes,new List<string>(),item.notify,item.showTerminal));}
+                            catch(Problem ex){return Reply.Fail(ex.Code,"第 "+(jobs.Count+1)+" 项未通过，整批未提交。"+ex.Message);}
+                            lines.Add(item.command);
+                        }
+                    }
+                    return Submitter.Batch(jobs,lines);
+                case "personal-queue":
+                    return Wire.Call(new Request{op=a.op,queuePaused=a.queuePaused,continueOnFailure=a.continueOnFailure});
                 case "set-pause-policy":
                     return Wire.Call(new Request{op=a.op,pauseMinutes=a.pauseMinutes,renewWindowMinutes=a.renewWindowMinutes,
+                        personalLimit=a.personalLimit,previousPersonalLimit=a.previousPersonalLimit,
                         previousPauseMinutes=a.previousPauseMinutes,previousRenewWindowMinutes=a.previousRenewWindowMinutes});
-                case "pause-task":case "resume-task":case "extend":case "freeze":case "unfreeze":
+                case "pause-task":case "resume-task":case "extend":case "freeze":case "unfreeze":case "move-to":case "move-last":
                     if(!Common.ValidId(a.id))break;
-                    return Wire.Call(new Request{op=a.op,id=a.id,confirmStop=a.confirmStop,
+                    return Wire.Call(new Request{op=a.op,id=a.id,confirmStop=a.confirmStop,position=a.position,
+                        expectedPosition=a.expectedPosition,expectedPersonal=a.expectedPersonal,
                         expectedAttempt=a.expectedAttempt,expectedCommandRunning=a.expectedCommandRunning,expectedPauseUntil=a.expectedPauseUntil});
                 case "read-command":return Submitter.Command(a.id);
                 case "edit-command":
@@ -293,7 +315,7 @@ namespace LabQueue
                     if(!record.ok)return record;
                     if(!record.task.mine || record.task.Manual)return Reply.Fail("denied","只能读取本人命令实验的日志。");
                     return new Reply {log=Common.Tail(a.id,300)};
-                case "hold":case "unhold":case "move-last":case "start":case "finish":case "cancel":
+                case "hold":case "unhold":case "start":case "finish":case "cancel":
                     if(Common.ValidId(a.id))return Wire.Query(a.op,a.id);
                     break;
             }

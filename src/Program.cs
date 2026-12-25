@@ -52,6 +52,9 @@ namespace LabQueue
   gpuq updates [--json]                      查看更新计划、维护状态和历史版本说明
   gpuq submit --name 名称 [选项] -- 程序 参数   提交后返回任务编号
   gpuq submit --manual --name 名称 [--minutes 分钟]   排队后自行启动
+  gpuq submit-batch 文件.json                按文件中的 tasks 数组顺序一次提交，格式同 gpu_submit_batch
+  gpuq queue [--pause|--resume] [--on-failure pause|continue]  查看或设置本人自动补位
+  gpuq move-to 编号 位置                     调整个人队列顺序（从 1 开始，含冻结任务）
   gpuq claim --pid 进程号 --name 名称          认领本人 GPU 进程（C、C+G 或 G），繁忙时排队
       认领生效后，最近 60 秒单核 CPU、GPU 和读写均值同时低于 5%、5%、100 KB/s 时自动释放名额，不关闭程序。
   gpuq claim --pid 进程号 --job 编号           绑定到本人已有的手动任务
@@ -63,13 +66,13 @@ namespace LabQueue
   gpuq resume-task 编号                       超时命令仍在运行时取消时限。已停止的命令重新执行
   gpuq extend 编号                            在允许续钟的时间内延长当前保留
   gpuq freeze 编号 [--confirm-stop]          冻结并释放。超时命令仍在运行时须确认停止
-  gpuq unfreeze 编号                         解冻后回到队尾
+  gpuq unfreeze 编号                         解冻后按个人顺序补入公共队尾
   gpuq hold 编号 | unhold 编号                 兼容旧版的冻结候排和解冻操作
   gpuq run --name 名称 [选项] -- 程序 参数      提交并等待，异常暂停时返回退出码或 125
   gpuq get 编号                               查看任务状态
   gpuq wait 编号 [--timeout 秒] [--turn]        等待结束，--turn 等待轮到该任务
   gpuq logs 编号 [--lines 80]                  查看个人日志末尾，最多读取 128 KiB
-  gpuq cancel 编号                            取消本人任务，管理员可取消其他任务
+  gpuq cancel 编号                            取消本人任务，管理员还可取消其他账号的公共任务
   gpuq pause | resume                        管理员暂停或恢复新任务派发
   gpuq probe [--seconds 60] [--threshold 10] [--csv 文件.csv]   独立只读 GPU 采样，可导出整卡数据
   gpuq --demo serve                          启动个人体验调度器，禁用 CUDA
@@ -79,7 +82,7 @@ namespace LabQueue
       --finish-events succeeded,failed,timed_out,cancelled 自选结束事件，逗号分隔
       邮件仅发往本人已验证的邮箱。新建认领也可指定提醒，绑定已有任务沿用原设置。
       --timeout 等待秒数   --json 结构化输出   --demo 使用个人体验队列
-每个账号最多一个候排任务。-- 分隔符后所有参数原样传给程序。";
+每人最多占用一个公共排位或 GPU 名额，其余实验进入个人队列。批量提交会保留输入顺序。-- 分隔符后所有参数原样传给程序。";
         static bool json;
         static string Pop(List<string> args,string key,string fallback=null)
         {
@@ -104,7 +107,7 @@ namespace LabQueue
         }
         static void PrintTask(TaskInfo j)
         {
-            string pos=j.position.HasValue?" #"+j.position:"";
+            string pos=j.personalPosition.HasValue?"  个人 #"+j.personalPosition:j.position.HasValue?"  公共 #"+j.position:"";
             if(j.pauseOnTurn)pos+="  已暂停，轮到时保留 "+j.pauseMinutes+" 分钟";
             if(j.status=="paused")pos+="  剩余 "+j.remainingSeconds+" 秒，最后 "+j.renewWindowMinutes+
                 " 分钟可续钟，每次增加 "+j.pauseMinutes+" 分钟"+(j.canExtend?"（可续钟）":"");
@@ -169,11 +172,16 @@ namespace LabQueue
                 }
                 if(r.candidates!=null) foreach(var p in r.candidates)
                     Console.WriteLine("本人可认领    {0}    PID {1}    会话 {2}    {3}    60 秒 GPU 均值 {4:0.##}%",p.program,p.pid,p.sessionId,p.gpuType,p.processAveragePercent);
+                if(r.personalQueue!=null && (r.tasks!=null || r.personalQueue.paused)){
+                    var p=r.personalQueue;
+                    Console.WriteLine("个人队列 {0}/{1}  {2}  异常保留到期后{3}",p.count,p.limit,
+                        p.paused?"已暂停补位":"自动补位",p.continueOnFailure?"继续后续实验":"暂停后续实验");
+                }
                 if(r.task!=null) PrintTask(r.task);
                 if(r.command!=null) Console.WriteLine("工作目录  {0}\n命令版本  {1}\n实验命令  {2}",r.cwd,r.revision,r.commandLine);
                 if(r.tasks!=null)
                 {
-                    if(!r.tasks.Any(j=>j.Active)) Console.WriteLine("当前没有运行或排队的实验。");
+                    if(!r.tasks.Any(j=>j.Active)) Console.WriteLine(r.personalQueue!=null && r.gpu==null?"个人队列为空。":"当前没有运行或排队的实验。");
                     foreach(var j in r.tasks.Where(j=>j.Active)) PrintTask(j);
                     if(r.tasks.Any(j=>!j.Active)) Console.WriteLine("最近记录");
                     foreach(var j in r.tasks.Where(j=>!j.Active).Take(8)) PrintTask(j);
@@ -184,7 +192,7 @@ namespace LabQueue
             if(r.ok) return 0;
             switch(r.code)
             {
-                case "already_queued":return 3;
+                case "already_queued":case "personal_full":return 3;
                 case "wait_timeout":return 124;
                 case "unavailable":return 4;
                 case "denied":return 5;
@@ -207,7 +215,7 @@ namespace LabQueue
                 if(!r.ok) return Print(r);
                 offline=-1;
                 if(turn && r.task.InSlot) return Print(r);
-                if(r.task.NeedsAttention)
+                if(r.task.NeedsAttention || (r.task.personal && r.task.Waiting && r.personalQueue!=null && r.personalQueue.paused))
                 {
                     Print(r);
                     return r.task.exitCode.GetValueOrDefault()!=0?r.task.exitCode.Value:125;
@@ -308,6 +316,23 @@ namespace LabQueue
                         int rev=op=="edit"?Number(a,"--revision",-1,Int32.MaxValue):-1;
                         if(a.Count!=1 || !Common.ValidId(a[0])) throw new Problem("bad_id","请指定有效任务编号。");
                         return Print(Submitter.Command(a[0],op=="edit"?command:null,rev<0?(int?)null:rev));
+                    case "submit-batch":
+                        if(a.Count!=1)throw new Problem("invalid","请提供一个包含 tasks 的 JSON 文件。");
+                        var batch=Common.Parse<Dictionary<string,object>>(File.ReadAllText(a[0],Common.Utf8));
+                        if(batch==null)throw new Problem("invalid","批次必须是包含 tasks 的 JSON 对象。");
+                        return Print(McpTools.SubmitBatch(batch));
+                    case "queue":
+                        bool stopQueue=a.Remove("--pause"),startQueue=a.Remove("--resume");
+                        string onFailure=Pop(a,"--on-failure");Empty(a);
+                        if((stopQueue && startQueue) || (onFailure!=null && onFailure!="pause" && onFailure!="continue"))
+                            throw new Problem("invalid","请选择 --pause 或 --resume，--on-failure 可设为 pause 或 continue。");
+                        return Print(Wire.Call(new Request{op="personal-queue",queuePaused=stopQueue||startQueue?(bool?)stopQueue:null,
+                            continueOnFailure=onFailure==null?null:(bool?)(onFailure=="continue")}));
+                    case "move-to":
+                        int position;
+                        if(a.Count!=2 || !Common.ValidId(a[0]) || !Int32.TryParse(a[1],out position) || position<1)
+                            throw new Problem("invalid","请指定任务编号和从 1 开始的个人位置。");
+                        return Print(Wire.Call(new Request{op=op,id=a[0],position=position}));
                     case "submit":case "run":
                         string name=Pop(a,"--name"); string cwd=Pop(a,"--cwd");
                         int mins=Number(a,"--minutes",0,525600);

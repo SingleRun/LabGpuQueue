@@ -11,10 +11,16 @@ $tokens=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($installer,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw $errors[0]}
 # Load just the data validation and staging functions, never the service or elevation code.
-foreach($name in 'Test-QueueRepairIdle','Write-QueueRepairPlan','Install-QueuePayload','New-QueueShortcut'){
+foreach($name in 'Test-QueueHasWork','Test-QueueRepairIdle','Write-QueueRepairPlan','Install-QueuePayload','New-QueueShortcut'){
     $item=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
     . ([scriptblock]::Create($item.Extent.Text))
 }
+if(!(Test-QueueHasWork ([pscustomobject]@{hasUnfinishedTasks=$true;tasks=@()})) -or
+   !(Test-QueueHasWork ([pscustomobject]@{tasks=@([pscustomobject]@{status='paused'})})) -or
+   (Test-QueueHasWork ([pscustomobject]@{hasUnfinishedTasks=$false;tasks=@()}))){
+    throw 'Uninstall must protect private and reserved experiments.'
+}
+Write-Host 'PASS  uninstall protects private queues and legacy paused reservations without listing them'
 function New-QueueDirectory([string]$Path,[bool]$Readable) {
     if($Path -ne (Join-Path $versions $version) -or !$Readable){throw 'Unexpected stage path'}
     $null=[IO.Directory]::CreateDirectory($Path)

@@ -69,6 +69,14 @@ try {
         if($LASTEXITCODE) {throw 'MCP SDK compatibility failed'}
         $null=Invoke-TestQueue pause
     }
+    $batchFile=Join-Path $testRoot '一组实验.json'
+    $batch=@{tasks=@(@{kind='manual';name='自行启动'},@{kind='command';name='批次二';command=@('whoami.exe','/user');cwd=$testRoot;showTerminal=$false})}
+    [IO.File]::WriteAllText($batchFile,($batch | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
+    $both=Invoke-TestQueue submit-batch $batchFile
+    Assert-QueueTest ($both.tasks.Count -eq 2 -and $both.tasks[0].position -eq 1 -and $both.tasks[1].personalPosition -eq 1 -and !$both.tasks[1].showTerminal) 'CLI batch accepts a UTF-8 file and preserves private position and terminal preference'
+    $null=Invoke-TestQueue cancel $both.tasks[0].id
+    Assert-QueueTest ((Invoke-TestQueue get $both.tasks[1].id).task.position -eq 1 -and (Invoke-TestQueue queue).personalQueue.count -eq 0) 'CLI batch successor is promoted during a global dispatch pause'
+    $null=Invoke-TestQueue cancel $both.tasks[1].id
     $m=Invoke-TestQueue submit --manual --name '从 Notebook 启动' --notify-ready --notify-finish
     $mid=$m.task.id
     Assert-QueueTest ($m.task.notify.ready -and $m.task.notify.success -and $m.task.notify.failure -and $m.task.notify.timeout -and !$m.task.notify.cancelled) 'CLI default email checklist matches the dashboard'
@@ -76,7 +84,8 @@ try {
     Assert-QueueTest ((Invoke-TestQueue move-last $mid).task.id -eq $mid) 'move-last preserves ID via CLI'
     Assert-QueueTest ((Invoke-TestQueue hold $mid).task.status -eq 'held') 'hold suspends only my waiting task'
     $dup=& $q --demo --json submit --name duplicate '--' $python -V | ConvertFrom-Json
-    Assert-QueueTest ($dup.code -eq 'already_queued' -and $dup.task.id -eq $mid) 'held manual task still occupies the SID waiting quota'
+    Assert-QueueTest ($dup.ok -and !$dup.task.personal -and $dup.task.position -eq 1 -and (Invoke-TestQueue get $mid).task.status -eq 'held') 'a frozen personal task leaves the public place available'
+    $null=Invoke-TestQueue cancel $dup.task.id
     $null=Invoke-TestQueue unhold $mid
     $null=Invoke-TestQueue resume
     $turn=Invoke-TestQueue wait $mid --turn --timeout 10
@@ -101,7 +110,8 @@ try {
     $edited=Invoke-TestQueue edit $id --revision 0 '--' $python $fixture echo 'a b'
     Assert-QueueTest ($edited.revision -eq 1 -and $edited.task.id -eq $id -and $edited.task.position -eq $a.task.position -and !$edited.command) 'CLI changes only the queued command and preserves ID and position'
     $dup=& $q --demo submit --json --name duplicate '--' $python -V | ConvertFrom-Json
-    Assert-QueueTest ($LASTEXITCODE -eq 3 -and $dup.code -eq 'already_queued' -and $dup.task.id -eq $id) 'IPC duplicate rejection includes existing ID'
+    Assert-QueueTest ($LASTEXITCODE -eq 0 -and $dup.ok -and $dup.task.personal -and $dup.task.personalPosition -eq 1) 'IPC accepts a second command in the private queue'
+    $null=Invoke-TestQueue cancel $dup.task.id
     $wait=& $q --demo wait $id --timeout 1 --json | ConvertFrom-Json
     Assert-QueueTest ($LASTEXITCODE -eq 124 -and $wait.task.status -eq 'queued') 'wait timeout leaves original task intact'
     Stop-Process -Id $service.Id -Force
@@ -175,7 +185,7 @@ try {
     }
     Assert-QueueTest ($child -gt 0 -and $null -ne (Get-Process -Id $child -ErrorAction SilentlyContinue)) 'spawned child observed'
     $second=Invoke-TestQueue submit --name '等待上一个实验' '--' $python $fixture echo 'b'
-    Assert-QueueTest ($second.task.position -eq 1 -and (Invoke-TestQueue get $id).task.status -eq 'running') 'running task plus exactly one waiter'
+    Assert-QueueTest ($second.task.personalPosition -eq 1 -and !$second.task.position -and (Invoke-TestQueue get $id).task.status -eq 'running') 'the running user waits privately until release'
     $null=Invoke-TestQueue cancel $id
     Start-Sleep -Milliseconds 500
     Assert-QueueTest ($null -eq (Get-Process -Id $child -ErrorAction SilentlyContinue)) 'job cancellation reaps descendant'
@@ -245,12 +255,14 @@ try {
         $null=Invoke-TestQueue resume
         $turn=(Invoke-TestQueue wait $job.id --turn --timeout 6).task
         Assert-QueueTest ($turn.status -eq 'paused' -and $turn.pauseMinutes -eq 1 -and !$turn.pid) 'real one-minute hold starts without launching the command'
-        $next=(Invoke-TestQueue submit --manual --name '冻结后应自动派发').task
-        $dispatched=(Invoke-TestQueue wait $next.id --turn --timeout 70).task
-        $delay=([datetimeoffset]$dispatched.startedAt-[datetimeoffset]$turn.pauseUntil).TotalMilliseconds
+        $next=(Invoke-TestQueue submit --manual --name '到期后应暂停补位').task
+        $waiting=Invoke-TestQueue wait $next.id --turn --timeout 70
+        $delay=([datetimeoffset]::UtcNow-[datetimeoffset]$turn.pauseUntil).TotalMilliseconds
         $saved=Invoke-TestQueue command $job.id
-        Assert-QueueTest ($dispatched.status -eq 'ready' -and $delay -ge 0 -and $delay -lt 5000) "next task dispatched after real expiry (delay $([int]$delay) ms)"
+        Assert-QueueTest ($waiting.task.personal -and $waiting.personalQueue.paused -and $delay -ge 0 -and $delay -lt 5000) "next task remains private after real expiry (delay $([int]$delay) ms)"
         Assert-QueueTest ($saved.task.status -eq 'held' -and $saved.task.pauseExpired -and $saved.command[-1] -eq '/user' -and $saved.task.attempt -eq 0) 'real expiry freezes the original command without a single execution'
+        $null=Invoke-TestQueue queue --resume
+        Assert-QueueTest ((Invoke-TestQueue wait $next.id --turn --timeout 6).task.status -eq 'ready') 'resuming personal promotion skips the frozen command'
         $null=Invoke-TestQueue pause
         $null=Invoke-TestQueue cancel $next.id
         $null=Invoke-TestQueue unfreeze $job.id

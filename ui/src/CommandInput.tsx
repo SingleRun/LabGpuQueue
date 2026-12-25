@@ -4,8 +4,9 @@ import {call} from './bridge'
 
 // Keep the draft and cursor with the submit dialog, even while another
 // launch mode or the mail settings temporarily replace the command field.
-export function useCommandHistory(enabled:boolean,initial:string){
-  const [command,change]=useState(initial)
+export function useCommandHistory(enabled:boolean,initial:string,onChange?:(line:string)=>void){
+  const [command,setCommand]=useState(initial)
+  function change(line:string){setCommand(line);onChange?.(line)}
   const draft=useRef('')
   const [lines,setLines]=useState<string[]|null>(null)
   const [position,select]=useState(-1)

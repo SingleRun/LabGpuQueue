@@ -91,7 +91,7 @@ namespace LabQueue
             File.Copy("dist/gpuq.exe",Path.Combine(initial,"gpuq.exe"));
             File.Copy("dist/QueueHost.exe",Path.Combine(root,"gpuq.exe"));
             var admin=User("admin");admin.Admin=true;admin.Pid=11;
-            var alice=User("alice");alice.Pid=2;var bob=User("bob",2);bob.Pid=3;var carol=User("carol",3);
+            var alice=User("alice");alice.Pid=2;var bob=User("bob",2);bob.Pid=3;var carol=User("carol",3);carol.Sid=Common.Sid;
             try{
                 using(var key=new RSACryptoServiceProvider(2048,new CspParameters(24){Flags=CspProviderFlags.CreateEphemeralKey})){
                     key.PersistKeyInCsp=false;

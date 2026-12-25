@@ -15,12 +15,13 @@ import {Brand,Device,Trend} from './Device'
 import {Avatar,Jobs,Outside} from './Jobs'
 import {Usage} from './Usage'
 import {Performance} from './Analysis'
-import {Confirm,Details,EditCommand,Submit,MailDialog,type SubmitOptions,type SubmitDraft} from './Dialogs'
+import {BatchSubmit,Confirm,Details,EditCommand,Submit,MailDialog,type SubmitOptions,type SubmitDraft} from './Dialogs'
 import './style.css'
 import './updates.css'
 import './releases.css'
 import './agent.css'
 import './pause.css'
+import './personalQueue.css'
 
 const titles:Record<Page,string>={queue:'当前队列',history:'历史记录',outside:'队列外计算',usage:'我的用量',monitor:'实时监测',performance:'性能分析',updates:'系统更新',releases:'版本动态',agent:'Agent 接入',settings:'调度设置'}
 const icons={queue:ListOrdered,history:History,outside:TriangleAlert,usage:ChartNoAxesColumn,monitor:Activity,performance:Gauge,updates:ArrowUpCircle,releases:Megaphone,agent:Bot,settings:SlidersHorizontal}
@@ -167,6 +168,7 @@ function App(){
     {failure?<><p>{failure}</p><button className="btn" onClick={()=>refresh()}><RefreshCw/>重新连接</button></>:<span>正在读取设备与队列…</span>}</div></FrameState.Provider>
   const s=state,local=s.mode==='readonly',demo=s.mode==='demo'
   const mine=s.tasks.find(j=>j.mine&&waiting(j))
+  const full=s.personalQueue?s.personalQueue.available===0:!!mine
   const ready=s.tasks.find(j=>j.mine&&j.status==='ready')
   const manual=s.tasks.find(j=>j.mine&&j.kind==='manual'&&j.status==='running'&&!j.pid)
   const reserved=s.tasks.find(j=>j.mine&&j.status==='paused')
@@ -197,7 +199,7 @@ function App(){
     if(busy)return
     setBusy(true)
     try {
-      const r=await call(op,j?{id:j.id,expectedAttempt:j.attempt,expectedPauseUntil:j.pauseUntil,
+      const r=await call(op,j?{id:j.id,expectedAttempt:j.attempt,expectedPauseUntil:j.pauseUntil,expectedPersonal:j.personal,
         expectedCommandRunning:j.commandRunning,confirmStop:(op==='pause-task'&&j.status==='running'&&j.kind==='command')||(op==='freeze'&&j.commandRunning)}:{})
       if(op!=='copy')close()
       const feedback:Record<string,string>={copy:'任务编号已复制','move-last':'任务已移到队尾',pause:'已暂停后续派发，运行中的实验不受影响',resume:'已恢复派发',cancel:'已取消任务',finish:'名额已释放',start:'已开始计时，结束后请释放名额'}
@@ -216,7 +218,7 @@ function App(){
   }
   const user=s.user||init.user
   const isQueue=page==='queue'
-  const badgeCounts:Partial<Record<Page,number>>={queue:s.tasks.filter(active).length,outside:processes(s).length}
+  const badgeCounts:Partial<Record<Page,number>>={queue:s.tasks.filter(j=>active(j)&&!j.personal).length,outside:processes(s).length}
   const role=demo?'个人体验':local?'本机只读':s.admin?'管理员':'实验室成员'
   return <FrameState.Provider value={frame}><div className={'app'+(compact?' collapsed':'')} data-mode={s.mode} data-page={page}>
     <aside ref={sidebar}>
@@ -257,7 +259,7 @@ function App(){
           <UpdateClock ref={stamp} connected={connected}/>
           <button title="刷新  F5" className="icon refresh" aria-label="刷新" onClick={()=>{spin(true);refresh();clearTimeout(refreshTimer.current);refreshTimer.current=window.setTimeout(()=>spin(false),1800)}}><RefreshCw className={refreshing?'spin':''}/></button>
           {!local&&s.admin&&<button className="btn" data-action="dispatch" title="控制后续派发，不影响已在运行的任务" disabled={!connected||busy} onClick={()=>execute(s.paused?'resume':'pause')}>{s.paused?<Play/>:<Pause/>}{s.paused?'恢复派发':'暂停派发'}</button>}
-          {!local&&<button title={mine?'每个账号最多有一个候排任务':'提交实验'} className="btn primary" data-action="submit" disabled={!connected||!!mine||busy} onClick={()=>submit()}>{mine?<><Clock3/>已有候排任务</>:<><Plus/>提交实验</>}</button>}
+          {!local&&<button title={full?'请先处理个人队列中已有的实验':'已有公共排位或 GPU 名额时，新实验将进入个人队列'} className="btn primary" data-action="submit" disabled={!connected||full||busy} onClick={()=>submit()}>{full?<><Clock3/>{s.personalQueue?'个人队列已满':'已有候排任务'}</>:<><Plus/>提交实验</>}</button>}
           </>}
         </div>
         <WindowButtons/>
@@ -276,7 +278,8 @@ function App(){
           <b>疑似队列外计算</b><span className="truncate">{shortName(alerts[0].user)} · {alerts[0].program} · 60 秒进程均值 {alerts[0].averagePercent}% {alerts.length>1?'等 '+alerts.length+' 个进程':''}</span>
           <span className="push">查看详情</span><ArrowRight/></button>}
         {page==='history'&&!historyReady?<div className="panel empty">正在读取历史记录…</div>:
-          (isQueue||page==='history')&&<Jobs key={page} state={s} history={!isQueue} act={act} openGuide={()=>go('agent')}/>}
+          (isQueue||page==='history')&&<Jobs key={page} state={s} history={!isQueue} act={act} openGuide={()=>go('agent')}
+            openBatch={()=>submit({batch:true})} connected={connected&&!busy}/>}
         {page==='monitor'&&<>
           <div className="banner"><Info/><span>当前为本机只读监测。管理员安装共享服务后，即可提交实验和查看实验室队列。</span>
             <button className="link push" onClick={()=>go('agent')}><Bot/>用 Agent 查 GPU</button></div>
@@ -297,7 +300,8 @@ function App(){
           <span><ChevronsDown size={14}/>{local?'设备信息每 3 秒刷新':'队列每 3 秒刷新'}</span></footer>}
       </div></main>
     </div>
-    {overlay?.kind==='submit'&&<Submit state={s} options={overlay.options} saveDraft={saveDraft} restart={upgrade&&connected?restart:undefined} cwd={init.cwd} close={close} done={r=>{close();go('queue');notify({text:r.message||(r.task?.pid?'已认领计算进程':'实验已提交')})}}/>}
+    {overlay?.kind==='submit'&&(overlay.options.batch?<BatchSubmit state={s} cwd={init.cwd} close={close} done={r=>{close();go('queue');notify({text:r.message||'批量实验已提交'})}}/>:
+      <Submit state={s} options={overlay.options} saveDraft={saveDraft} restart={upgrade&&connected?restart:undefined} cwd={init.cwd} close={close} done={r=>{close();go('queue');notify({text:r.message||(r.task?.pid?'已认领计算进程':'实验已提交')})}}/>)}
     {overlay?.kind==='mail'&&<MailDialog state={s} close={close}/>}
     {overlay?.kind==='edit-command'&&<EditCommand job={overlay.job} current={s.tasks.find(j=>j.id===overlay.job.id)} close={close} done={()=>{close();notify({text:'命令已修改，任务状态和排位保持不变'})}}/>}
     {overlay?.kind==='detail'&&<Details job={s.tasks.find(j=>j.id===overlay.job.id)??overlay.job} admin={s.admin} close={close} act={act}/>}

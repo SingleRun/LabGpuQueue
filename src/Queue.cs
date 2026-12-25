@@ -12,7 +12,7 @@ namespace LabQueue
         public string id, sid, user, name, payload, status, submittedAt, startedAt, endedAt, reason;
         public string kind="command", readyUntil, instance, program, yieldTo;
         public int session, minutes, commandRevision, attempt;
-        public bool pauseOnTurn,pauseExpired;
+        public bool pauseOnTurn,pauseExpired,personal;
         public string pauseUntil,pauseStartedAt,segmentAt;
         public int pauseMinutes,renewWindowMinutes,extensionCount;
         public long runTicks,pauseLeftTicks,limitStartTicks;
@@ -48,7 +48,7 @@ namespace LabQueue
             int remaining=pauseUntil==null?0:Math.Max(0,(int)Math.Ceiling((Common.Date(pauseUntil)-DateTime.UtcNow).TotalSeconds));
             var receipt=endMail??(pauseMail==null?null:pauseMail.LastOrDefault());
             return new TaskInfo {id=id,user=user,name=name,status=status,submittedAt=submittedAt,startedAt=startedAt,
-                endedAt=endedAt,reason=reason,mine=sid==c.Sid,exitCode=exitCode,pid=pid,
+                endedAt=endedAt,reason=reason,mine=sid==c.Sid,personal=personal,exitCode=exitCode,pid=pid,
                 pauseCause=pauseCause,commandRunning=CommandRunning,pauseOnTurn=pauseOnTurn,hasGpuControl=status=="paused" || status=="running" || status=="ready",
                 pauseUntil=pauseUntil,remainingSeconds=remaining,extensionCount=extensionCount,pauseExpired=pauseExpired,
                 pauseMinutes=pauseMinutes!=0?pauseMinutes:options==null?0:options.pauseMinutes,
@@ -69,6 +69,8 @@ namespace LabQueue
     public sealed class Options
     {
         public const int DefaultPause=20, DefaultWindow=5;
+        public const int DefaultPersonalLimit=50, MaxPersonalLimit=200;
+        public int personalLimit=DefaultPersonalLimit;
         public int pauseMinutes=DefaultPause,renewWindowMinutes=DefaultWindow;
         public int maxMinutes=0, manualGraceMinutes=10;
         public string gpuUuid="";
@@ -76,9 +78,13 @@ namespace LabQueue
     }
     public sealed class QueueState
     {
-        public int version=1;
+        // Version 2 is the first durable format with a separate personal queue.
+        // Keep the v1 reader below for an existing installation, while new
+        // queue files should never be written with the legacy version number.
+        public int version=2;
         public bool paused;
         public string lastSid;
+        public Dictionary<string,PersonalPolicy> personalPolicies=new Dictionary<string,PersonalPolicy>();
         public List<Record> jobs=new List<Record>();
     }
 
@@ -98,6 +104,7 @@ namespace LabQueue
         List<Outside> samples=new List<Outside>();
         bool Eligible(Outside p){return gpu.outside.Contains(p);}
         bool claimed, stopped;
+        int snapshotLength;
         string fault;
         Card gpu;
         public Scheduler(string dir,Options settings,ReleaseStore releases=null,bool trial=false)
@@ -109,13 +116,17 @@ namespace LabQueue
             if(settings.maxMinutes<0 || settings.maxMinutes>525600) throw new InvalidDataException("maxMinutes 超出范围。");
             if(settings.manualGraceMinutes<1 || settings.manualGraceMinutes>120) throw new InvalidDataException("manualGraceMinutes 应为 1 至 120。");
             if(!ValidPolicy(settings.pauseMinutes,settings.renewWindowMinutes))throw new InvalidDataException("暂停时长或续钟窗口设置无效。");
+            if(settings.personalLimit<1 || settings.personalLimit>Options.MaxPersonalLimit)throw new InvalidDataException("个人队列上限应为 1 至 200。");
             Directory.CreateDirectory(dir);
             single=new FileStream(Path.Combine(dir,"server.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             path=Path.Combine(dir,"queue.json");
             try
             {
                 state=File.Exists(path)? Common.Parse<QueueState>(File.ReadAllText(path,Common.Utf8)):new QueueState();
-                if(state==null || state.version!=1 || state.jobs==null) throw new InvalidDataException("队列状态格式不受支持。");
+                if(state==null || (state.version!=1 && state.version!=2) || state.jobs==null)
+                    throw new InvalidDataException("队列状态格式不受支持。");
+                if(state.personalPolicies==null)state.personalPolicies=new Dictionary<string,PersonalPolicy>();
+                if(state.version==1)UpgradeQueues();
                 ledger=new UsageLedger(dir,DateTime.UtcNow);
                 mail=new MailCenter(dir);
                 var j=Running;
@@ -141,15 +152,19 @@ namespace LabQueue
         {
             try
             {
+                // Publish the release and the next owner's position in the same durable snapshot.
+                FillPublicQueue();
                 // Only finished history is bounded. Never evict a waiting experiment.
                 var expired=state.jobs.Where(j=>j.endedAt!=null).OrderByDescending(j=>j.endedAt).Skip(150).ToList();
                 foreach(var j in expired) state.jobs.Remove(j);
-                var bytes=Common.Utf8.GetBytes(Common.Json(state));
+                var snapshot=Common.Json(state);
+                var bytes=Common.Utf8.GetBytes(snapshot);
                 string tmp=path+".tmp";
                 using(var file=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None))
                 { file.Write(bytes,0,bytes.Length); file.Flush(true); }
                 if(File.Exists(path)) File.Replace(tmp,path,null);
                 else File.Move(tmp,path);
+                snapshotLength=snapshot.Length;
                 fault=null;
             }
             catch(Exception ex)
@@ -170,21 +185,13 @@ namespace LabQueue
         internal Record Running { get {return state.jobs.SingleOrDefault(j=>j.status=="running" || j.status=="ready" || j.status=="paused");} }
         internal List<Record> Waiting()
         {
-            var list=state.jobs.Where(j=>j.status=="queued").ToList();
-            if(list.Count>1 && list[0].sid==state.lastSid)
-            {
-                // A user who explicitly went to the back must not bounce to the front.
-                int n=list.FindIndex(1,j=>j.yieldTo!=list[0].id);
-                if(n>0) {var next=list[n]; list.RemoveAt(n); list.Insert(0,next);}
-            }
-            return list;
+            return state.jobs.Where(j=>j.status=="queued" && !j.personal).ToList();
         }
         void ToBack(Record entry,string status)
         {
             state.jobs.Remove(entry);
             entry.status=status;entry.readyUntil=null;
-            var prior=state.jobs.FirstOrDefault(j=>j.status=="queued" && j.sid==state.lastSid);
-            entry.yieldTo=prior==null?null:prior.id;
+            entry.yieldTo=null;
             state.jobs.Add(entry);
         }
         readonly System.Diagnostics.Stopwatch elapsed=System.Diagnostics.Stopwatch.StartNew();
@@ -252,29 +259,31 @@ namespace LabQueue
             if(state.paused) return "管理员已暂停派发";
             return DeviceError(); // Outside processes are informational only.
         }
-        Reply Duplicate(Caller caller,Record existing)
+        // One IPC request is bounded to 1 MiB. Leave extra headroom below the
+        // serializer limit so existing tasks can finish, notify, or be frozen.
+        Reply CheckGrowth()
         {
-            var reply=Reply.Fail("already_queued","这个 Windows 账号已有一个候排任务，冻结任务也会保留名额。");
-            reply.task=existing.View(caller,config);
-            if(existing.status=="queued") reply.task.position=Waiting().IndexOf(existing)+1;
-            return reply;
+            return snapshotLength>=Common.MaxJsonChars-2*Common.MaxBytes?
+                Reply.Fail("queue_full","共享队列存储空间不足，请等待已有实验结束后再提交。"):null;
         }
-        Reply Enqueue(Caller caller,Request req,out Record entry)
+        Reply Enqueue(Caller caller,Submission req,out Record entry,bool adopt=false)
         {
             entry=null;
             string name=Common.Clean(req.name,81);
-            bool manual=req.kind=="manual" || req.op=="adopt";
+            bool manual=req.kind=="manual" || adopt;
             if(name.Length<1 || name.Length>80 || (req.kind!=null && req.kind!="command" && req.kind!="manual") ||
                (manual ? req.payload!=null : String.IsNullOrEmpty(req.payload) || req.payload.Length>Common.MaxPayload) ||
                req.minutes<0 || req.minutes>525600 || caller.Session<=0)
                 return Reply.Fail("invalid","请在 Windows 交互会话中提交 1 至 80 字的实验名并检查启动方式和时限。");
-            var existing=state.jobs.FirstOrDefault(j=>j.sid==caller.Sid && j.Pending);
-            if(existing!=null) return Duplicate(caller,existing);
-            if(state.jobs.Count(j=>j.Pending)>=96) return Reply.Fail("full","队列已满，请稍后重试。");
+            bool personal=MustWaitPrivately(caller.Sid);
+            if(Available(PrivateJobs(caller.Sid).Count,personal)==0)
+                return Reply.Fail("personal_full","个人队列已达上限（"+config.personalLimit+" 个，含冻结）。请先处理已有实验。");
+            var capacity=CheckGrowth();
+            if(capacity!=null)return capacity;
             int mins=req.minutes;
             if(config.maxMinutes>0 && (mins==0 || mins>config.maxMinutes)) mins=config.maxMinutes;
             entry=new Record {id=Guid.NewGuid().ToString("N").Substring(0,16),name=name,sid=caller.Sid,user=caller.Name,
-                kind=manual?"manual":"command",session=caller.Session,showTerminal=req.showTerminal,payload=req.payload,status="queued",submittedAt=Common.Now(),minutes=mins};
+                kind=manual?"manual":"command",session=caller.Session,showTerminal=req.showTerminal,payload=req.payload,status="queued",personal=personal,submittedAt=Common.Now(),minutes=mins};
             var error=mail.Bind(caller.Sid,entry,req.notify);
             if(error!=null)return error;
             state.jobs.Add(entry);
@@ -339,7 +348,7 @@ namespace LabQueue
                     var slot=Running;
                     if(slot!=null && slot.sid==caller.Sid && slot.Manual && !slot.pid.HasValue)
                         return Reply.Fail("use_existing","请认领到已轮到的任务 "+slot.id+"。");
-                    var error=Enqueue(caller,req,out entry);
+                    var error=Enqueue(caller,req,out entry,true);
                     if(error!=null) return error;
                 }
                 entry.pid=req.pid;entry.instance=req.instance;entry.program=sample.program;
@@ -380,6 +389,8 @@ namespace LabQueue
                     defaultPauseMinutes=Options.DefaultPause,defaultRenewWindowMinutes=Options.DefaultWindow,
                     maxMinutes=config.maxMinutes,manualGraceMinutes=config.manualGraceMinutes};
                 var entry=state.jobs.FirstOrDefault(j=>j.id==req.id);
+                if(entry!=null && entry.personal && entry.sid!=caller.Sid)
+                    return Reply.Fail("not_found","没有该任务，或记录已过期。");
                 if(req.op=="fetch")
                 {
                     if(entry==null || entry.Manual || entry.status!="running" || entry.sid!=caller.Sid || process==null ||
@@ -403,6 +414,8 @@ namespace LabQueue
                 Reply error;
                 switch(req.op)
                 {
+                    case "submit-batch":return Batch(caller,req.items,reply);
+                    case "personal-queue":return ConfigurePersonal(caller,req,reply);
                     case "submit":
                         error=Enqueue(caller,req,out entry);
                         if(error!=null) return error;
@@ -426,6 +439,10 @@ namespace LabQueue
                             if(req.revision!=entry.commandRevision)
                                 return Reply.Fail("conflict","命令已在其他窗口或客户端修改。请重新读取后再编辑。");
                             string old=entry.payload;
+                            if(req.payload.Length>(old??"").Length){
+                                error=CheckGrowth();
+                                if(error!=null)return error;
+                            }
                             entry.payload=req.payload;
                             entry.commandRevision++;
                             try {Save();} catch {entry.payload=old;entry.commandRevision--;throw;}
@@ -433,7 +450,7 @@ namespace LabQueue
                         }
                         reply.revision=entry.commandRevision;
                         break;
-                    case "move-last":case "hold":case "unhold":case "freeze":case "unfreeze":
+                    case "move-to":case "move-last":case "hold":case "unhold":case "freeze":case "unfreeze":
                     case "pause-task":case "resume-task":case "extend":
                         try {error=ManageTask(caller,entry,req,reply);}
                         catch(IOException){return Reply.Fail("storage_error",fault??"未能保存任务，请刷新后核对状态。");}
@@ -472,8 +489,13 @@ namespace LabQueue
                 }
                 reply.paused=state.paused;reply.block=Blocked();
                 var pending=Waiting();
+                var own=PrivateJobs(caller.Sid);
+                reply.personalQueue=PersonalView(caller.Sid,own.Count);
                 if(req.op=="status")
                 {
+                    // Uninstallation must also protect other accounts' private work.
+                    // The elevated CLI needs only an all-clear, never their rows.
+                    if(caller.Admin)reply.hasUnfinishedTasks=Running!=null || state.jobs.Any(j=>j.Pending);
                     reply.update=UpdateStatus(caller,req);
                     reply.mail=mail.View(caller,req.mailDetails);
                     var current=Running;
@@ -494,15 +516,18 @@ namespace LabQueue
                     {
                         var item=pending[i].View(caller,config);item.position=i+1;reply.tasks.Add(item);
                     }
-                    foreach(var held in state.jobs.Where(j=>j.status=="held")) reply.tasks.Add(held.View(caller,config));
+                    for(int i=0;i<own.Count;i++){
+                        var item=own[i].View(caller,config);item.personalPosition=i+1;reply.tasks.Add(item);
+                    }
                     if(!req.activeOnly)
-                        foreach(var past in state.jobs.Where(j=>j.endedAt!=null).OrderByDescending(j=>j.endedAt))
+                        foreach(var past in state.jobs.Where(j=>j.endedAt!=null && (!j.personal || j.sid==caller.Sid)).OrderByDescending(j=>j.endedAt))
                             reply.tasks.Add(past.View(caller,config));
                 }
                 else if(entry!=null)
                 {
-                    reply.task=entry.View(caller,config);
-                    if(entry.status=="queued") reply.task.position=pending.IndexOf(entry)+1;
+                    reply.task=Positioned(caller,entry,pending,own);
+                    if(entry.personal && (req.op=="submit" || req.op=="adopt"))
+                        reply.message="已加入个人队列，第 "+reply.task.personalPosition+" 项。"+(reply.personalQueue.paused?"自动补位已暂停。":"");
                 }
                 return reply;
             }

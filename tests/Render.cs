@@ -190,6 +190,33 @@ namespace LabQueue
             await Click("[data-nav=queue]");
             await Save("dark");
             var normalSize=form.ClientSize;
+            var privateNames=new[]{"图像检索 · 学习率对照","图像检索 · 更换损失函数","验证集推理 · 高分辨率","特征可视化","消融实验 · 无预训练","最终评估"};
+            r.personalQueue=new PersonalQueueView{count=6,limit=50,available=44};
+            for(int i=0;i<privateNames.Length;i++)
+                r.tasks.Add(new TaskInfo{id="a12345678901234"+i,name=privateNames[i],kind=i==3?"manual":"command",user=r.user,
+                    mine=true,personal=true,personalPosition=i+1,status=i==2?"held":"queued",submittedAt=now.ToString("o")});
+            await Show(r);
+            await WaitFor(".personal-row");
+            Check(await Js("document.querySelectorAll('.personal-row').length===4 && document.querySelectorAll('.jobs-table tbody tr').length===4")=="true",
+                "private rows collapse after four without changing the public count");
+            await Click("[data-action=jump-personal]");
+            await Save("personal-queue");
+            await Click("[data-action=expand-personal]");
+            await Wait("document.querySelectorAll('.personal-row').length===6");
+            await Js("document.querySelector('main').scrollTop=0");
+            await Click("[data-action=batch-submit]");
+            await Fill("name","图像检索 · 学习率对照");await Fill("command","python train.py --lr 0.001");
+            await Click(".add-experiment");
+            await Fill("name","图像检索 · 更换损失函数");await Fill("command","python train.py --loss charbonnier");
+            await Click("[name=notify-ready]");
+            await Save("batch-submit");
+            form.Size=form.MinimumSize;
+            await Save("batch-small");
+            Check(await Js(@"[...document.querySelectorAll('dialog,.batch-nav,.batch-edit,.batch-body,.personal,.personal-row,.jobs .panel-title')]
+                .every(el=>el.scrollWidth<=el.clientWidth+1)")=="true","dual queue and batch editor fit the minimum window width");
+            await Click("dialog .modal-head button");
+            r.personalQueue=null;r.tasks.RemoveAll(j=>j.personal);
+            await Show(r);
             form.Size=form.MinimumSize;
             await Save("board-small");
             Check(await Js(@"(()=>{const m=document.querySelector('.metrics'), cols=[...m.children];
@@ -206,7 +233,7 @@ namespace LabQueue
             await WaitFor("[data-page=agent] [data-guide=config]");
             Check(await Js(@"document.querySelector('[data-guide=config]').textContent==="+json.Serialize("codex mcp add lab_gpu_queue -- '"+launcher+"' mcp")+@" &&
                 document.querySelector('.agent-check').textContent.includes('service') && document.querySelector('.agent-check').textContent.includes('LAB\\chen') &&
-                document.querySelectorAll('.agent-tools dt').length===12 && !document.querySelector('[data-nav=updates],[data-nav=settings]')")=="true",
+                document.querySelectorAll('.agent-tools dt').length===14 && !document.querySelector('[data-nav=updates],[data-nav=settings]')")=="true",
                 "ordinary users can discover the MCP guide with launcher path, expected identity and all shared tools");
             await TextButton(".agent-topics button","提交并等待");
             await Save("agent");

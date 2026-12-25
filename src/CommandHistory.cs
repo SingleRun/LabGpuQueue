@@ -63,17 +63,17 @@ namespace LabQueue
             using(Lock())File.Delete(path);
         }
 
-        internal void Remember(string line)
+        internal void Remember(string line){RememberBatch(new[]{line});}
+        internal void RememberBatch(IEnumerable<string> submitted)
         {
-            // Multi-line arguments cannot round-trip through a single-line input.
-            if(!Valid(line))return;
+            // Keep a whole batch contiguous even when CLI and desktop submit together.
+            var newest=submitted.Where(Valid).Reverse().Distinct().Take(Capacity).ToArray();
+            if(newest.Length==0)return;
             using(Lock())
             {
-                var lines=new List<string>(Read());
-                if(lines.Count>0 && lines[0]==line)return;
-                lines.Remove(line);
-                lines.Insert(0,line);
-                if(lines.Count>Capacity)lines.RemoveAt(Capacity);
+                var previous=Read();
+                var lines=newest.Concat(previous).Distinct().Take(Capacity).ToArray();
+                if(previous.SequenceEqual(lines))return;
                 var plain=Common.Utf8.GetBytes(Common.Json(lines));
                 string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
                 try

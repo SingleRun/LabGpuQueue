@@ -47,6 +47,13 @@ namespace LabQueue
         }
         public static Reply Submit(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify=null,bool showTerminal=true,string originalLine=null)
         {
+            var job=Prepare(name,cwd,cmd,minutes,extra,notify,showTerminal);
+            var reply=Wire.Call(new Request{op="submit",kind=job.kind,name=job.name,payload=job.payload,
+                showTerminal=job.showTerminal,minutes=job.minutes,notify=job.notify});
+            return Remember(reply,cmd,originalLine);
+        }
+        internal static Submission Prepare(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify,bool showTerminal)
+        {
             if(cmd==null || cmd.Length==0) throw new Problem("invalid","请在 -- 后填写实验命令。");
             if(String.IsNullOrWhiteSpace(name) || name.Trim().Length>80) throw new Problem("invalid","任务名应为 1 至 80 字。");
             cwd=Path.GetFullPath(String.IsNullOrWhiteSpace(cwd)?Environment.CurrentDirectory:cwd);
@@ -66,15 +73,26 @@ namespace LabQueue
             }
             var spec=new Spec {file=file,cwd=cwd,args=cmd.Skip(1).ToArray(),env=env};
             CheckLength(spec);
-            var reply=Wire.Call(new Request {op="submit",name=name.Trim(),payload=Common.Seal(spec),showTerminal=showTerminal,minutes=minutes,notify=notify});
-            return Remember(reply,cmd,originalLine);
+            return new Submission{kind="command",name=name.Trim(),payload=Common.Seal(spec),showTerminal=showTerminal,minutes=minutes,notify=notify};
+        }
+        internal static Reply Batch(List<Submission> jobs,List<string> lines)
+        {
+            var request=new Request{op="submit-batch",items=jobs.ToArray()};
+            if(Common.Utf8.GetByteCount(Common.Json(request))>Common.MaxBytes)
+                return Reply.Fail("too_large","整批未提交。加密后的批次超过 1 MiB，请拆成较小的批次。");
+            var reply=Wire.Call(request);
+            if(reply.ok && lines.Count>0){
+                try {CommandHistory.Local.RememberBatch(lines);}
+                catch(Exception){reply.message+="本机命令历史写入失败。";}
+            }
+            return reply;
         }
         static void CheckLength(Spec spec)
         {
             if(spec.args.Sum(a=>Native.Quote(a).Length+1)+spec.file.Length>32000)
                 throw new Problem("too_large","命令行过长。请使用配置文件。");
         }
-        static string DisplayArg(string arg)
+        internal static string DisplayArg(string arg)
         {
             return arg.Length==0 || arg.Any(Char.IsWhiteSpace) || arg.Contains("\"")?Native.Quote(arg):arg;
         }

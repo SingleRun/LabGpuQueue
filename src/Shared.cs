@@ -36,7 +36,8 @@ namespace LabQueue
         public ClaimActivity claimActivity;
         public MailSelection notify;
         public string readyDelivery,finishDelivery;
-        public bool mine;
+        public bool mine,personal;
+        public int? personalPosition;
         public int? position, exitCode, pid, timeLimitMinutes;
         [ScriptIgnore] public bool Active { get { return Waiting || InSlot; } }
         [ScriptIgnore] public bool Waiting {get {return status=="queued" || status=="held";}}
@@ -92,12 +93,14 @@ namespace LabQueue
         public bool ok = true;
         public string code, message, user, mode, block, payload, gpuUuid;
         public bool admin, paused;
+        public bool? hasUnfinishedTasks;
         public int maxMinutes, manualGraceMinutes, pauseMinutes, renewWindowMinutes;
         public int defaultPauseMinutes, defaultRenewWindowMinutes;
         public List<Outside> candidates,monitorCandidates;
         public TrendPoint[] trend;
         public TaskInfo task;
         public List<TaskInfo> tasks;
+        public PersonalQueueView personalQueue;
         public Card gpu;
         public UsageReport usage;
         public MailView mail;
@@ -109,21 +112,30 @@ namespace LabQueue
         public string[] command;
         public static Reply Fail(string code, string message) { return new Reply { ok=false, code=code, message=message }; }
     }
-    public sealed class Request
+    public class Submission
     {
-        public string op, id, name, payload, kind, instance;
-        public int minutes, pid, year, pauseMinutes, renewWindowMinutes, previousPauseMinutes, previousRenewWindowMinutes;
+        public string name,payload,kind;
+        public int minutes;
+        public bool showTerminal=true;
+        public MailSelection notify;
+    }
+    public sealed class Request : Submission
+    {
+        public string op, id, instance;
+        public Submission[] items;
+        public int position;
+        public int? expectedPosition,personalLimit,previousPersonalLimit;
+        public bool? queuePaused,continueOnFailure,expectedPersonal;
+        public int pid, year, pauseMinutes, renewWindowMinutes, previousPauseMinutes, previousRenewWindowMinutes;
         public bool confirmStop;
         public bool? expectedCommandRunning;
         public string expectedPauseUntil;
         public int? expectedAttempt;
         public int? revision;
-        public bool showTerminal=true;
         public bool includeUsage,activeOnly,calendarView,includeTrend;
         public bool mailDetails;
         public string client,clientVersion,target,due;
         public bool desktopOnly,updateDetails,includeReleases;
-        public MailSelection notify;
         public string address,mailSecret,verification;
     }
     public sealed class Spec
@@ -137,6 +149,7 @@ namespace LabQueue
         public const string ProductName = "实验室GPU排队";
         public const string Service = "LabGpuQueue";
         public const int MaxBytes = 1024*1024;
+        public const int MaxJsonChars = 32*1024*1024;
         public const int MaxPayload = 256*1024;
         public static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         public static readonly string Sid = WindowsIdentity.GetCurrent().User.Value;
@@ -171,8 +184,8 @@ namespace LabQueue
         public static string Pipe { get { return Demo ? "LabGpuQueue.preview.v1." + Sid + TestId : "LabGpuQueue.v1"; } }
         public static string Now() { return DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture); }
         public static DateTime Date(string s) { return DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime(); }
-        public static string Json(object obj) { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024, RecursionLimit=20 }.Serialize(obj); }
-        public static T Parse<T>(string str) { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024, RecursionLimit=20 }.Deserialize<T>(str); }
+        public static string Json(object obj) { return new JavaScriptSerializer { MaxJsonLength=MaxJsonChars, RecursionLimit=20 }.Serialize(obj); }
+        public static T Parse<T>(string str) { return new JavaScriptSerializer { MaxJsonLength=MaxJsonChars, RecursionLimit=20 }.Deserialize<T>(str); }
         public static string Seal(Spec spec)
         {
             var b = ProtectedData.Protect(Utf8.GetBytes(Json(spec)), null, DataProtectionScope.CurrentUser);

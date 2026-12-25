@@ -44,6 +44,9 @@ namespace LabQueue
             }
             state.jobs.Add(new Record {id="aaaaaaaaaaaaaaaa",user="LAB\\other",sid="preview-only",status="queued",
                 kind="manual",name="等待中的手动任务",submittedAt=now.ToString("o")});
+            for(int i=0;i<40;i++)
+                state.jobs.Add(new Record {id=(i+151).ToString("x16"),user="LAB\\tester",sid=sid,status="queued",
+                    personal=true,kind="manual",name="个人任务 "+i,submittedAt=now.ToString("o")});
             File.WriteAllText(Path.Combine(dir,"queue.json"),Json.Serialize(state));
             var days=new Dictionary<string,UsageDay>();
             var today=now.AddHours(8).Date;
@@ -53,7 +56,7 @@ namespace LabQueue
             var file=new UsageFile {started=Day(startDay)};
             file.accounts[sid]=days;
             File.WriteAllText(Path.Combine(dir,"usage.json"),Json.Serialize(file));
-            Console.WriteLine("Seeded "+days.Count+" days, 150 completed jobs and one paused dispatcher.");
+            Console.WriteLine("Seeded "+days.Count+" days, 150 completed jobs, 40 personal submissions and one paused dispatcher.");
         }
         static async Task Wait(string test)
         {
@@ -84,6 +87,12 @@ namespace LabQueue
             await Click(".modal-head button");
             await Click("[data-nav=outside]");
             await Click("[data-nav=queue]");
+            await Wait("document.querySelectorAll('[data-personal]').length===4");
+            await Click("[data-action=expand-personal]");
+            await Wait("document.querySelectorAll('[data-personal]').length===39");
+            await Click("[data-action=batch-submit]");
+            await Click(".add-experiment");
+            await Click(".modal-head button");
             await Click("[data-action=submit]");
             await Click(".modes button:nth-child(2)");
             await Click(".modes button:nth-child(3)");

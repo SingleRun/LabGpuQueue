@@ -102,7 +102,10 @@ namespace LabQueue
         {
             // The CLI, MCP and two completed desktop actions used the same demo profile.
             string id=McpSubmit(true);
-            Cli("submit --name duplicate -- whoami.exe /priv","already_queued");
+            var extra=Cli("submit --name duplicate -- whoami.exe /priv");
+            Check(extra.task.personal && extra.task.personalPosition==1,
+                "a second command uses the private queue instead of blocking the shared queue");
+            Cli("cancel "+extra.task.id);
             Cli("cancel "+id);
             await Click(".refresh");
             await Wait("!document.querySelector('[data-job]') && !document.querySelector('[data-action=submit]').disabled");
@@ -114,13 +117,18 @@ namespace LabQueue
             await Js("document.querySelector('[name=command]').focus()");
             const string value="document.querySelector('[name=command]').value";
             await HistoryKey(true);
+            Check(await Js(value+"==='whoami.exe /priv' && document.activeElement.selectionStart==="+value+".length")=="true",
+                "Up recalls the newest accepted command and places the caret at the end");
+            await HistoryKey(true);
             Check(await Js(value+"==='whoami.exe \"quoted argument\"' && document.activeElement.selectionStart==="+value+".length")=="true",
-                "Up skips a rejected submission, recalls the MCP command with quoting and positions the caret at the end");
+                "a second Up recalls the earlier MCP command with quoting");
             await TextButton(".modes button","自行启动");
             await TextButton(".modes button","自动执行命令");
             await HistoryKeyFocus();
             await HistoryKey(false);
+            await HistoryKey(false);
             Check(await Js(value+"==='python 草稿.py --epochs 40'")=="true","switching launch modes preserves history position and draft");
+            await HistoryKey(true);
             await HistoryKey(true);
             await HistoryKey(true);
             Check(await Js(value+"==='whoami.exe /user'")=="true","Up recalls the successful desktop edit");
@@ -135,7 +143,7 @@ namespace LabQueue
             await Click("button[aria-label=下一条命令]");
             await HistoryKey(false);await HistoryKey(false);await HistoryKey(false);
             await Fill("command","edited recall");
-            await HistoryKey(false);await HistoryKey(false);
+            await HistoryKey(false);await HistoryKey(false);await HistoryKey(false);
             Check(await Js(value+"==='python 草稿.py --epochs 40' && document.querySelector('[name=name]').value==='未提交的实验' && "+
                 "document.querySelector('[name=minutes]').value==='26' && document.querySelector('button[aria-label=下一条命令]').disabled")=="true" &&
                 !Cli("status").tasks.Any(t=>t.Active),"Down restores the original draft without changing other fields or submitting");
@@ -146,11 +154,11 @@ namespace LabQueue
             await TextButton(".command-history button","取消");
             await HistoryKeyFocus();
             await HistoryKey(true);
-            Check(await Js(value+"==='whoami.exe \"quoted argument\"'")=="true","editing a recalled command leaves the saved copy intact");
+            Check(await Js(value+"==='whoami.exe /priv'")=="true","editing a recalled command leaves the saved copy intact");
             await Click("button[aria-label=清空命令历史]");
             await TextButton(".command-history button","确认清空");
             await Wait("document.querySelector('.command-history').innerText.includes('暂无命令历史')");
-            Check(await Js(value+"==='whoami.exe \"quoted argument\"'")=="true","clear removes only saved history, preserving the visible command");
+            Check(await Js(value+"==='whoami.exe /priv'")=="true","clear removes only saved history, preserving the visible command");
             await Click("dialog .modal-head button");
             await Click("[data-action=submit]");
             await Fill("command","no history");
@@ -159,6 +167,106 @@ namespace LabQueue
             Check(await Js(value+"==='no history' && !document.querySelector('.command-history button:enabled')")=="true",
                 "clearing survives closing and reopening the submit dialog");
             await Click("dialog .modal-head button");
+        }
+        // Drive the actual grip via the offscreen WebView. Intercept the browser's drag
+        // payload so the test never moves the desktop cursor or drops into another app.
+        static async Task DragLastToFirst()
+        {
+            var p=json.Deserialize<int[]>(await Js(@"(()=>{
+                const list=document.querySelector('.personal-list');
+                list.scrollIntoView({block:'center',behavior:'instant'});
+                const r=list.querySelector('.personal-row:last-child .grip svg').getBoundingClientRect(),
+                      t=list.firstElementChild.getBoundingClientRect();
+                return [r.x+r.width/2,r.y+r.height/2,t.x+150,t.y+t.height/2].map(Math.round)
+            })()"));
+            var drag=new TaskCompletionSource<string>();
+            var receiver=Core.GetDevToolsProtocolEventReceiver("Input.dragIntercepted");
+            EventHandler<CoreWebView2DevToolsProtocolEventReceivedEventArgs> capture=(s,e)=>drag.TrySetResult(e.ParameterObjectAsJson);
+            receiver.DevToolsProtocolEventReceived+=capture;
+            try{
+                await Core.CallDevToolsProtocolMethodAsync("Input.setInterceptDrags","{\"enabled\":true}");
+                await EditorMouse("mousePressed",p[0],p[1]);
+                await EditorMouse("mouseMoved",p[0],p[1]-10);
+                await EditorMouse("mouseMoved",p[0],p[1]-22);
+                if(await Task.WhenAny(drag.Task,Task.Delay(3000))!=drag.Task)throw new Exception("No drag from personal queue handle");
+                var data=((System.Collections.IDictionary)json.DeserializeObject(await drag.Task))["data"];
+                foreach(string type in new[]{"dragEnter","dragOver","drop"}){
+                    await Core.CallDevToolsProtocolMethodAsync("Input.dispatchDragEvent",json.Serialize(new{type,x=p[2],y=p[3],data}));
+                    if(type=="dragOver")await WaitFor(".personal-row:first-child.drop");
+                }
+            }finally{receiver.DevToolsProtocolEventReceived-=capture;}
+            await EditorMouse("mouseReleased",p[2],p[3]);
+            await Core.CallDevToolsProtocolMethodAsync("Input.setInterceptDrags","{\"enabled\":false}");
+        }
+        static async Task CheckPersonalQueue()
+        {
+            Check(Cli("status").paused,"batch fixture runs only while demo dispatch is paused");
+            await Click("[data-action=batch-submit]");
+            await Fill("name","基线模型");
+            await Fill("command","whoami.exe /user");
+            await Fill("minutes","1.5");
+            await Click("[name=showTerminal]");
+            await Click("[name=notify-ready]");
+            await Click(".add-experiment");
+            await TextButton(".modes button","自行启动");
+            await Fill("name","交互实验");
+            Check(await Js("document.querySelector('dialog [type=submit]').disabled && !document.querySelector('[name=notify-ready]').checked")=="true",
+                "invalid runtime in a different batch row blocks submission and mail selections are independent");
+            await Click(".batch-line:first-child button");
+            await Fill("minutes","3");
+            await Click(".add-experiment");
+            await Fill("name","临时项");
+            await Click(".add-experiment");
+            await Fill("name","模型评估");
+            await Fill("command","whoami.exe /groups");
+            await Click(".batch-line:nth-child(3) .icon");
+            Check(await Js("document.querySelector('[name=name]').value==='模型评估' && document.querySelector('[name=command]').value==='whoami.exe /groups'")=="true",
+                "removing an earlier row preserves the selected batch draft");
+            await Click("dialog [type=submit]");
+            await Wait("!document.querySelector('dialog') && document.querySelectorAll('[data-personal]').length===2");
+            var active=Cli("status").tasks.Where(t=>t.Active).ToArray();
+            Check(active.Length==3 && active[0].position==1 && active[0].showTerminal==false && active[0].notify.ready &&
+                active[0].timeLimitMinutes==3 && active[1].kind=="manual" && active[2].showTerminal==true &&
+                await Js("document.querySelectorAll('.jobs-table tbody tr').length===1")=="true",
+                "desktop batch creates one public and two private tasks with individual terminal, time and mail settings");
+            string last="[data-job='"+active[2].id+"']";
+            var more=Enumerable.Range(1,4).Select(i=>Cli("submit --manual --name extra"+i).task.id).ToArray();
+            Cli("move-last "+active[2].id);
+            await Click(".refresh");
+            await WaitFor("[data-action=expand-personal]");
+            await Click("[data-action=expand-personal]");
+            await WaitFor(last+"[data-personal='6']");
+            await DragLastToFirst();
+            await WaitFor(last+"[data-personal='1']");
+            Check(Cli("queue").tasks.Select(j=>j.id).SequenceEqual(new[]{active[2].id,active[1].id}.Concat(more)) &&
+                Cli("get "+active[0].id).task.position==1 && await Js("!document.querySelector('dialog')")=="true",
+                "dragging the sixth private task to the first row preserves the other rows and the public place");
+            foreach(string id in more)Cli("cancel "+id);
+            await Click(".refresh");
+            await Wait("document.querySelectorAll('[data-personal]').length===2");
+            await Click(last+" [data-move=down]");
+            await WaitFor(last+"[data-personal='2']");
+            await Click(last+" [data-move=up]");
+            await WaitFor(last+"[data-personal='1']");
+            Check(Cli("queue").tasks[0].id==active[2].id,"moving up changes only the private order");
+            await Click("[data-action=queue-settings]");
+            await Click("[name=failurePolicy][value=continue]");
+            await Wait("document.querySelector('[name=failurePolicy][value=continue]').checked");
+            await Click("[data-action=queue-toggle]");
+            await WaitFor(".queue-alert");
+            Cli("cancel "+active[0].id);
+            var policy=Cli("queue").personalQueue;
+            Check(policy.paused && policy.continueOnFailure && policy.count==2,"desktop pause keeps both private jobs out of the free public place");
+            await Click("[name=failurePolicy][value=pause]");
+            await Wait("document.querySelector('[name=failurePolicy][value=pause]').checked");
+            await Click("[data-action=queue-toggle]");
+            await WaitFor(".jobs-table "+last);
+            Check(Cli("get "+active[2].id).task.position==1 && Cli("queue").tasks.Single().id==active[1].id,
+                "resuming from the desktop promotes the reordered private head exactly once");
+            Cli("cancel "+active[1].id);
+            Cli("cancel "+active[2].id);
+            await Click(".refresh");
+            await Wait("!document.querySelector('[data-job]')");
         }
         static Task<string> HistoryKeyFocus(){return Js("document.querySelector('[name=command]').focus()");}
         static async Task Exercise()
@@ -216,9 +324,10 @@ namespace LabQueue
                 Cli("status").renewWindowMinutes==5,"invalid pause settings stay local");
             await Fill("renewWindowMinutes","1");
             await Fill("pauseMinutes","1");
+            await Fill("personalLimit","7");
             await Wait("document.querySelector('.policy-save [role=status]')?.innerText.includes('已保存')");
             await Click("[data-nav=queue]");
-            Check(Cli("status").pauseMinutes==1 && Cli("status").renewWindowMinutes==1,
+            Check(Cli("status").pauseMinutes==1 && Cli("status").renewWindowMinutes==1 && Cli("queue").personalQueue.limit==7,
                 "administrative edits persist the complete pause policy without restarting dispatch");
             await CheckFrame();
             await Click("[data-action=submit]");
@@ -236,7 +345,8 @@ namespace LabQueue
             Check(await Js("!document.querySelector('.command-details,dialog pre')")=="true",
                 "manual task details omit command and log controls");
             await Click("dialog .modal-head button");
-            Check(await Js("document.querySelector('[data-action=submit]').disabled")=="true","CLI submission appears automatically and uses the waiting quota");
+            Check(await Js("!document.querySelector('[data-action=submit]').disabled && document.body.innerText.includes('我的实验队列')") == "true",
+                "CLI submission appears automatically and leaves room for another personal task");
             await Click(row+" [data-menu]");
             await Js("window.dispatchEvent(new Event('resize'))");
             await Wait("!document.querySelector('.menu')");
@@ -266,7 +376,7 @@ namespace LabQueue
             await Click("[data-nav=settings]");
             await TextButton(".policy-save button","恢复默认");
             await Wait("document.querySelector('.policy-save [role=status]')?.innerText.includes('已保存')");
-            Check(Cli("status").pauseMinutes==20 && Cli("status").renewWindowMinutes==5,"restore pause defaults from the service");
+            Check(Cli("status").pauseMinutes==20 && Cli("status").renewWindowMinutes==5 && Cli("queue").personalQueue.limit==50,"restore pause and personal queue defaults from the service");
             await Click("[data-nav=queue]");
             await Click(row+" [data-menu]");
             await TextButton(".menu button","冻结任务");
@@ -319,8 +429,9 @@ namespace LabQueue
             await Wait("!document.querySelector('[data-job]')");
             string mcpId=McpSubmit();
             await WaitFor("[data-job='"+mcpId+"'][data-status=queued]");
-            Check(await Js("document.querySelector('[data-action=submit]').disabled && document.body.innerText.includes('MCP sync test')")=="true",
-                "MCP submission remains visible on desktop after agent disconnect and uses the same quota");
+            Check(await Js("!document.querySelector('[data-action=submit]').disabled && document.body.innerText.includes('MCP sync test')")=="true" &&
+                Cli("get "+mcpId).task.position==1,
+                "MCP submission remains visible on desktop after agent disconnect and keeps its public place");
             Cli("cancel "+mcpId);
             await Click(".refresh");
             await Wait("!document.querySelector('[data-job]')");
@@ -424,6 +535,7 @@ namespace LabQueue
             Check(await Js("!document.querySelector('.command-details')")=="true","history opens the submitter's log without the purged command");
             await Click(".modal-head button");
             await Click("[data-nav=queue]");
+            await CheckPersonalQueue();
             await Click("header [data-window=minimize]");
             await Task.Delay(400);
             Check(form.WindowState==FormWindowState.Minimized && !web.Visible,"minimize button hides the WebView");

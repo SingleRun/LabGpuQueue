@@ -8,7 +8,8 @@ $who = Join-Path ([Environment]::SystemDirectory) 'whoami.exe'
 $before = & $q status --json | ConvertFrom-Json
 if (-not $before.ok) {throw $before.message}
 if ($before.block) {throw "当前无法派发，请稍后重试。$($before.block)"}
-if (@($before.tasks | Where-Object {$_.status -in @('queued','held','ready','running')}).Count) {
+if ($before.personalQueue.paused) {throw '个人队列已暂停补位，本次自检未提交实验。'}
+if (@($before.tasks | Where-Object {$_.status -in @('queued','held','ready','running','paused')}).Count) {
     throw '队列中已有任务，本次自检未提交实验。'
 }
 $submitted = & $q submit --name '安装自检 · 仅 CPU' --cwd ([IO.Path]::GetTempPath()) --minutes 1 --json '--' $who /user /fo csv /nh | ConvertFrom-Json
@@ -35,7 +36,7 @@ try {
 }
 finally {
     $last=& $q get $id --json | ConvertFrom-Json
-    if ($last.ok -and $last.task.mine -and $last.task.status -in @('queued','held','ready','running')) {
+    if ($last.ok -and $last.task.mine -and $last.task.status -in @('queued','held','ready','running','paused')) {
         $null=& $q cancel $id --json
     }
 }

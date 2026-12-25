@@ -57,6 +57,8 @@ def scenario(mode):
     try:
         time.sleep(1)
         assert service.poll() is None and call("status")["mode"] == "demo"
+        if mode == "expiry":
+            assert call("queue", "--on-failure", "continue")["personalQueue"]["continueOnFailure"]
         job = call("submit", "--minutes", "1", "--name", "CPU clock " + mode,
                    "--", sys.executable, here / "实验 fixture.py", "timeout", mode)
         jid = job["id"]
