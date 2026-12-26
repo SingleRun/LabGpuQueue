@@ -15,13 +15,24 @@
 .queue-options legend{font-weight:600;color:var(--ink);padding:0 5px}
 .queue-options label{display:inline-flex;margin:0 18px 4px 0;cursor:pointer;gap:7px}
 .queue-options input{width:15px;height:15px;accent-color:var(--blue)}
-.personal-row{display:grid;grid-template-columns:52px minmax(0,1fr) 14% 158px 94px;align-items:center;gap:9px;min-height:53px;padding:0 18px;border-top:1px solid var(--fine);cursor:pointer}
+.personal-row{display:grid;grid-template-columns:52px minmax(0,1fr) 14% 158px 94px;align-items:center;gap:9px;min-height:53px;padding:0 18px;border-top:1px solid var(--fine);cursor:pointer;user-select:none}
 .personal-row:hover,.personal-row.chosen{background:var(--hover)}
-.personal-row.drop{background:var(--tint);box-shadow:inset 3px 0 var(--blue)}
+.sortable .personal-row,.sortable .job-name{cursor:grab}
+.sortable .grip{align-self:stretch;touch-action:none}
+.sortable .personal-row:hover .grip,.sortable .personal-row:hover .grip svg{color:var(--blue-ink)}
+.personal-list.dragging,.personal-list.dragging *{cursor:grabbing}
+.personal-row.moving{opacity:.52;background:var(--soft)}
+.personal-row.drop{background:var(--tint)}
+.personal-row.drop.before{box-shadow:inset 0 2px var(--blue)}
+.personal-row.drop.after{box-shadow:inset 0 -2px var(--blue)}
+.queue-drag-preview{position:fixed;top:0;left:0;z-index:8;pointer-events:none;max-width:310px;background:var(--panel);color:var(--ink);border:1px solid var(--blue);border-radius:10px;box-shadow:0 5px 20px #0003;padding:9px 12px;font-size:13px;font-weight:550}
+.queue-drag-preview:not([hidden]){display:flex;align-items:center;gap:8px}
+.queue-drag-preview svg,.queue-drag-preview b{color:var(--blue-ink);white-space:nowrap;flex:none}
+.queue-drag-preview svg{width:15px;height:17px}
+.queue-drag-preview b{font-size:12px}
 .personal-row .job-name{font-size:13.5px;font-weight:550;color:var(--ink);justify-content:flex-start}
+.personal-row .job-name:active{transform:none}
 .grip{font-variant-numeric:tabular-nums;user-select:none}
-.grip[draggable=true]{cursor:grab}
-.grip[draggable=true]:active{cursor:grabbing;color:var(--blue-ink)}
 .grip svg{color:var(--sub);height:20px}
 .private-actions{justify-content:flex-end;gap:2px}
 .private-actions .icon:disabled{opacity:.3}

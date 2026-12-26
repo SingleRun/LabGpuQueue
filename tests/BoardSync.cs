@@ -168,35 +168,67 @@ namespace LabQueue
                 "clearing survives closing and reopening the submit dialog");
             await Click("dialog .modal-head button");
         }
-        // Drive the actual grip via the offscreen WebView. Intercept the browser's drag
-        // payload so the test never moves the desktop cursor or drops into another app.
-        static async Task DragLastToFirst()
+        // Send only ordinary mouse input to the offscreen WebView. Injecting drag/drop
+        // events directly would hide a host rejecting the Windows drop operation.
+        static async Task<int[]> QueuePoints(int from,int to,string part)
         {
-            var p=json.Deserialize<int[]>(await Js(@"(()=>{
+            return json.Deserialize<int[]>(await Js(@"(()=>{
                 const list=document.querySelector('.personal-list');
                 list.scrollIntoView({block:'center',behavior:'instant'});
-                const r=list.querySelector('.personal-row:last-child .grip svg').getBoundingClientRect(),
-                      t=list.firstElementChild.getBoundingClientRect();
-                return [r.x+r.width/2,r.y+r.height/2,t.x+150,t.y+t.height/2].map(Math.round)
+                const row=list.children["+(from-1)+@"],target=list.children["+(to-1)+@"];
+                const r=row.querySelector("+json.Serialize(part)+@").getBoundingClientRect(),
+                      t=target.getBoundingClientRect();
+                return [r.x+r.width/2,r.y+r.height/2,r.x+r.width/2,t.y+t.height/2].map(Math.round)
             })()"));
-            var drag=new TaskCompletionSource<string>();
-            var receiver=Core.GetDevToolsProtocolEventReceiver("Input.dragIntercepted");
-            EventHandler<CoreWebView2DevToolsProtocolEventReceivedEventArgs> capture=(s,e)=>drag.TrySetResult(e.ParameterObjectAsJson);
-            receiver.DevToolsProtocolEventReceived+=capture;
-            try{
-                await Core.CallDevToolsProtocolMethodAsync("Input.setInterceptDrags","{\"enabled\":true}");
-                await EditorMouse("mousePressed",p[0],p[1]);
-                await EditorMouse("mouseMoved",p[0],p[1]-10);
-                await EditorMouse("mouseMoved",p[0],p[1]-22);
-                if(await Task.WhenAny(drag.Task,Task.Delay(3000))!=drag.Task)throw new Exception("No drag from personal queue handle");
-                var data=((System.Collections.IDictionary)json.DeserializeObject(await drag.Task))["data"];
-                foreach(string type in new[]{"dragEnter","dragOver","drop"}){
-                    await Core.CallDevToolsProtocolMethodAsync("Input.dispatchDragEvent",json.Serialize(new{type,x=p[2],y=p[3],data}));
-                    if(type=="dragOver")await WaitFor(".personal-row:first-child.drop");
-                }
-            }finally{receiver.DevToolsProtocolEventReceived-=capture;}
+        }
+        static async Task<int[]> BeginQueueDrag(int from,int to,string part=".grip svg")
+        {
+            var p=await QueuePoints(from,to,part);
+            await EditorMouse("mousePressed",p[0],p[1]);
+            await EditorMouse("mouseMoved",p[0],p[1]+Math.Sign(to-from)*12);
+            await EditorMouse("mouseMoved",p[2],p[3]);
+            await WaitFor("[data-personal='"+to+"'].drop."+(from<to?"after":"before"));
+            await Wait("document.querySelector('.queue-drag-preview:not([hidden])')?.textContent.includes('第 "+to+" 项')");
+            return p;
+        }
+        static async Task EndQueueDrag(int[] p,bool escape=false)
+        {
+            if(escape)foreach(var type in new[]{"keyDown","keyUp"})
+                await Core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",json.Serialize(new{
+                    type,key="Escape",code="Escape",windowsVirtualKeyCode=27,nativeVirtualKeyCode=27}));
             await EditorMouse("mouseReleased",p[2],p[3]);
-            await Core.CallDevToolsProtocolMethodAsync("Input.setInterceptDrags","{\"enabled\":false}");
+            await Wait("!document.querySelector('.personal-list.dragging,.queue-drag-preview:not([hidden])')");
+        }
+        static async Task CheckRowDrag(string second,string third)
+        {
+            string id="[data-job='"+second+"']";
+            var down=await BeginQueueDrag(2,3);
+            Check(Cli("queue").tasks[1].id==second,"moving the grip previews the target without changing order before release");
+            await EndQueueDrag(down);
+            await WaitFor(id+"[data-personal='3']");
+            Check(Cli("queue").tasks[1].id==third && Cli("queue").tasks[2].id==second &&
+                await Js("!document.querySelector('dialog') && !getSelection().toString()")=="true",
+                "left grip moves row 2 to row 3 on mouse release without selecting text or opening details");
+            await EndQueueDrag(await BeginQueueDrag(3,2,".job-name span"));
+            await WaitFor(id+"[data-personal='2']");
+            Check(Cli("queue").tasks[1].id==second && await Js("!document.querySelector('dialog') && !getSelection().toString()")=="true",
+                "dragging the experiment name up restores the order without selecting text");
+            await EndQueueDrag(await BeginQueueDrag(2,3,".private-state"),true);
+            var outside=await BeginQueueDrag(2,3);
+            outside[2]=5;
+            await EditorMouse("mouseMoved",outside[2],outside[3]);
+            await Wait("!document.querySelector('.personal-row.drop')");
+            await EndQueueDrag(outside);
+            Check(Cli("queue").tasks[1].id==second && await Js("!document.querySelector('dialog')")=="true",
+                "Escape and releasing outside the list both cancel the drag");
+            var click=await QueuePoints(2,2,".job-name span");
+            await EditorMouse("mousePressed",click[0],click[1]);
+            await EditorMouse("mouseMoved",click[0]+2,click[1]+1);
+            await EditorMouse("mouseReleased",click[0]+2,click[1]+1);
+            await WaitFor("dialog .detail-heading");
+            Check(await Js("document.querySelector('.detail-heading strong').textContent===document.querySelector("+json.Serialize(id+" .job-name")+").textContent")=="true",
+                "slight mouse movement while clicking opens the right experiment");
+            await Click("dialog .modal-head button");
         }
         static async Task CheckPersonalQueue()
         {
@@ -236,7 +268,8 @@ namespace LabQueue
             await WaitFor("[data-action=expand-personal]");
             await Click("[data-action=expand-personal]");
             await WaitFor(last+"[data-personal='6']");
-            await DragLastToFirst();
+            await CheckRowDrag(more[0],more[1]);
+            await EndQueueDrag(await BeginQueueDrag(6,1));
             await WaitFor(last+"[data-personal='1']");
             Check(Cli("queue").tasks.Select(j=>j.id).SequenceEqual(new[]{active[2].id,active[1].id}.Concat(more)) &&
                 Cli("get "+active[0].id).task.position==1 && await Js("!document.querySelector('dialog')")=="true",

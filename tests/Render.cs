@@ -201,6 +201,9 @@ namespace LabQueue
                 "private rows collapse after four without changing the public count");
             await Click("[data-action=jump-personal]");
             await Save("personal-queue");
+            var drag=await BeginQueueDrag(2,3);
+            await Save("personal-drag");
+            await EndQueueDrag(drag,true);
             await Click("[data-action=expand-personal]");
             await Wait("document.querySelectorAll('.personal-row').length===6");
             await Js("document.querySelector('main').scrollTop=0");

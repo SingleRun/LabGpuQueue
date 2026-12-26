@@ -1,17 +1,94 @@
-import {useRef,useState} from 'react'
+import {useLayoutEffect,useRef,useState,type PointerEvent as ReactPointerEvent} from 'react'
 import {ArrowDown,ArrowUp,ChevronDown,ChevronUp,CirclePause,Clock3,Ellipsis,GripVertical,LockKeyhole,Play,Settings2,Snowflake} from 'lucide-react'
 import {call,refresh} from './bridge'
 import {modeLabel,type Job,type PersonalQueueInfo} from './model'
 import type {Action} from './Jobs'
 
 type Props={info:PersonalQueueInfo;rows:Job[];act:Action;connected:boolean;menuId?:string;openMenu:(job:Job,box:DOMRect)=>void}
+
+// Keep reordering inside the WebView. Native HTML drops can be rejected by
+// the Windows host even when the drag began on this same page.
+function useQueueDrag(rows:Job[],disabled:boolean,move:(job:Job,to:number)=>void){
+  const [drag,show]=useState<{job:Job;to:number}|null>(null)
+  const preview=useRef<HTMLDivElement>(null)
+  const cancel=useRef<(()=>void)|null>(null)
+  const skipClick=useRef(false)
+  // Periodic snapshots with unchanged positions should not interrupt a drag.
+  const order=rows.map(j=>j.id).join(',')
+  useLayoutEffect(()=>()=>cancel.current?.(),[order,disabled])
+
+  function begin(e:ReactPointerEvent<HTMLDivElement>,job:Job){
+    if(e.button!==0||!e.isPrimary||cancel.current)return
+    const target=e.target as Element
+    skipClick.current=!!target.closest('.grip')
+    if(disabled||target.closest('.private-actions')||(e.pointerType==='touch'&&!skipClick.current))return
+    const row:HTMLDivElement=e.currentTarget
+    const list=row.parentElement!,main=row.closest('main')!
+    const {pointerId,clientX:startX,clientY:startY}=e
+    const controller=new AbortController(),options={signal:controller.signal}
+    let x=startX,y=startY,active=false,last=-1,frame=0
+    row.setPointerCapture(pointerId)
+    function destination(){
+      const hit=document.elementFromPoint(x,y)?.closest<HTMLElement>('[data-personal]')
+      return hit?.parentElement===list?Number(hit.dataset.personal):0
+    }
+    function update(){
+      const to=destination()
+      if(to!==last){last=to;show({job,to})}
+      if(preview.current){
+        const left=Math.max(8,Math.min(x+14,innerWidth-318))
+        preview.current.style.transform='translate3d('+left+'px,'+(y>innerHeight-62?y-54:y+14)+'px,0)'
+      }
+      // Scroll long queues while the pointer rests near a viewport edge.
+      const box=main.getBoundingClientRect()
+      if(!frame&&to&&(y<box.top+36||y>box.bottom-36)){
+        frame=requestAnimationFrame(()=>{
+          frame=0
+          if(y>=box.top+36&&y<=box.bottom-36)return
+          const before=main.scrollTop
+          main.scrollTop+=y<box.top+36?-9:9
+          if(main.scrollTop!==before)update()
+        })
+      }
+    }
+    function stop(){
+      controller.abort()
+      cancelAnimationFrame(frame)
+      cancel.current=null
+      if(row.hasPointerCapture(pointerId))row.releasePointerCapture(pointerId)
+      if(active)show(null)
+    }
+    cancel.current=stop
+    row.addEventListener('pointermove',ev=>{
+      if(ev.pointerId!==pointerId)return
+      if(!(ev.buttons&1)){stop();return}
+      x=ev.clientX;y=ev.clientY
+      if(!active&&Math.hypot(x-startX,y-startY)<5)return
+      active=skipClick.current=true
+      update()
+    },options)
+    row.addEventListener('pointerup',ev=>{
+      if(ev.pointerId!==pointerId)return
+      x=ev.clientX;y=ev.clientY
+      const to=active?destination():0
+      stop()
+      if(to)move(job,to)
+    },options)
+    const lost=(ev:PointerEvent)=>{if(ev.pointerId===pointerId)stop()}
+    row.addEventListener('pointercancel',lost,options)
+    row.addEventListener('lostpointercapture',lost,options)
+    window.addEventListener('blur',stop,options)
+    document.addEventListener('visibilitychange',stop,options)
+    window.addEventListener('keydown',ev=>{if(ev.key==='Escape')stop()},options)
+  }
+  return {begin,drag,preview,skipClick}
+}
+
 export function PersonalQueue({info,rows,act,connected,menuId,openMenu}:Props){
   const [expanded,expand]=useState(false)
   const [settings,showSettings]=useState(false)
   const [busy,lock]=useState(false)
   const [error,report]=useState('')
-  const source=useRef<Job|null>(null)
-  const [over,highlight]=useState('')
   const disabled=busy||!connected
   const visible=expanded?rows:rows.slice(0,4)
   async function change(op:string,data:object){
@@ -24,7 +101,8 @@ export function PersonalQueue({info,rows,act,connected,menuId,openMenu}:Props){
   function move(j:Job,to:number){
     if(to!==j.personalPosition)void change('move-to',{id:j.id,position:to,expectedPosition:j.personalPosition,expectedPersonal:true})
   }
-  function stopDrag(){source.current=null;highlight('')}
+  const sortable=!disabled&&rows.length>1
+  const {begin,drag,preview,skipClick}=useQueueDrag(rows,!sortable,move)
   return <section id="personal-queue" className="panel personal" aria-label="我的实验队列">
     <div className="panel-title">
       <h2>我的实验队列</h2><span className="count">{info.count} / {info.limit}</span>
@@ -48,17 +126,16 @@ export function PersonalQueue({info,rows,act,connected,menuId,openMenu}:Props){
     </fieldset>}
     {error&&<div className="form-error" role="alert">{error}</div>}
     {info.paused&&<p className="queue-alert" role="status"><CirclePause/>已暂停自动补位。点击「恢复补位」后，首个未冻结的实验才会继续排队。</p>}
-    {!!rows.length&&<div className="personal-list">{visible.map((j,i)=>{
+    {!!rows.length&&<div className={'personal-list'+(sortable?' sortable':'')+(drag?' dragging':'')}
+      onDragStart={e=>e.preventDefault()}>{visible.map((j,i)=>{
       const held=j.status==='held'
       const pos=i+1
+      const marker=drag?.job.id===j.id?' moving':drag?.to===pos?(drag.job.personalPosition!>pos?' drop before':' drop after'):''
       return <div key={j.id} data-job={j.id} data-status={j.status} data-personal={pos}
-        className={'personal-row'+(over===j.id?' drop':'')+(menuId===j.id?' chosen':'')}
-        onClick={()=>act('details',j)}
-        onDragOver={e=>{if(!source.current||disabled)return;e.preventDefault();e.dataTransfer.dropEffect='move';highlight(j.id)}}
-        onDrop={e=>{if(!source.current)return;e.preventDefault();move(source.current,pos);stopDrag()}}>
-        <span className="grip" draggable={!disabled&&rows.length>1} title="拖动调整个人顺序，也可使用右侧上下箭头"
-          onClick={e=>e.stopPropagation()} onDragStart={e=>{source.current=j;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',j.id)}}
-          onDragEnd={stopDrag}><GripVertical/><span>{pos}</span></span>
+        className={'personal-row'+marker+(menuId===j.id?' chosen':'')}
+        onPointerDown={e=>begin(e,j)}
+        onClick={e=>{if(!e.detail||!skipClick.current)act('details',j)}}>
+        <span className="grip" title={sortable?'按住拖动排序，按 Esc 取消':'个人队列序号'}><GripVertical/><span>{pos}</span></span>
         <button className="job-name truncate" title={j.name+' · '+j.id}><span className="truncate">{j.name}</span></button>
         <span className="private-kind">{modeLabel(j)}</span>
         <span className={'private-state'+(held?' frozen':'')}>{held?<Snowflake/>:<Clock3/>}
@@ -71,8 +148,12 @@ export function PersonalQueue({info,rows,act,connected,menuId,openMenu}:Props){
         </div>
       </div>
     })}</div>}
+    <div ref={preview} hidden={!drag} className="queue-drag-preview" aria-hidden="true">
+      <GripVertical/><span className="truncate">{drag?.job.name}</span>
+      <b>{drag?.to?'移至第 '+drag.to+' 项':'松开取消'}</b>
+    </div>
     <div className="table-note">
-      <span>{rows.length?'释放名额后，按顺序补到公共队尾，跳过冻结项。':'暂无个人实验。继续提交的实验会在这里等待补位。'}</span>
+      <span>{rows.length?(rows.length>1?'拖动整行排序，单击查看详情。':'')+'释放名额后按顺序补位，跳过冻结项。':'暂无个人实验。继续提交的实验会在这里等待补位。'}</span>
       {rows.length>4&&<button className="link push" aria-expanded={expanded} data-action="expand-personal" onClick={()=>expand(!expanded)}>
         {expanded?<>收起列表<ChevronUp/></>:<>展开其余 {rows.length-4} 项<ChevronDown/></>}
       </button>}
