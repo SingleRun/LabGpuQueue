@@ -77,7 +77,9 @@ try {
     $null=Invoke-TestQueue cancel $both.tasks[0].id
     Assert-QueueTest ((Invoke-TestQueue get $both.tasks[1].id).task.position -eq 1 -and (Invoke-TestQueue queue).personalQueue.count -eq 0) 'CLI batch successor is promoted during a global dispatch pause'
     $null=Invoke-TestQueue cancel $both.tasks[1].id
-    $m=Invoke-TestQueue submit --manual --name '从 Notebook 启动' --notify-ready --notify-finish
+    $pushFile=Join-Path $testRoot 'push.json'
+    [IO.File]::WriteAllText($pushFile,'{"target":"11111111-1111-4111-8111-111111111111","success":"检查成功输出","failure":"核对失败日志","released":"请核对手动实验结果"}',[Text.UTF8Encoding]::new($false))
+    $m=Invoke-TestQueue submit --push $pushFile --manual --name '从 Notebook 启动' --notify-ready --notify-finish
     $mid=$m.task.id
     Assert-QueueTest ($m.task.notify.ready -and $m.task.notify.success -and $m.task.notify.failure -and $m.task.notify.timeout -and !$m.task.notify.cancelled) 'CLI default email checklist matches the dashboard'
     Assert-QueueTest ($m.task.kind -eq 'manual' -and $m.task.position -eq 1 -and $m.task.status -eq 'queued') 'manual submission without a command'
@@ -103,7 +105,9 @@ try {
     $released=Invoke-TestQueue wait $mid --timeout 3
     Assert-QueueTest ($released.task.status -eq 'released' -and !$released.task.exitCode) 'release completes wait without forging an experiment exit code'
     $null=Invoke-TestQueue pause
-    $a=Invoke-TestQueue submit --no-terminal --name '暂停再启动' --finish-events 'failed,timed_out' --cwd $PSScriptRoot --env 'GPUQ_HELLO=测试值' '--' $python $fixture echo 'before'
+    $manualPush=(Invoke-TestQueue push-list $m.pushView.id).pushes[0]
+    Assert-QueueTest ($manualPush.outcome -eq 'released' -and $manualPush.events[0].kind -eq 'released') 'manual release is distinct from a successful Codex push'
+    $a=Invoke-TestQueue submit --push $pushFile --no-terminal --name '暂停再启动' --finish-events 'failed,timed_out' --cwd $PSScriptRoot --env 'GPUQ_HELLO=测试值' '--' $python $fixture echo 'before'
     $id=$a.task.id
     $original=Invoke-TestQueue command $id
     Assert-QueueTest ($original.revision -eq 0 -and $original.cwd -eq $PSScriptRoot -and $original.command[-1] -eq 'before' -and !$original.payload) 'CLI reads the original command without sharing the environment'
@@ -126,7 +130,10 @@ try {
     Assert-QueueTest ($done.task.status -eq 'succeeded' -and $out.Contains('a b / 测试值 / -1') -and $out.Contains('stderr-ok')) 'worker, Unicode, env, stdout, stderr and CPU-only mode'
     Assert-QueueTest ($out.Contains($PSScriptRoot)) 'working directory under submitting account'
     Assert-QueueTest ($done.task.notify.failure -and $done.task.notify.timeout -and !$done.task.notify.success -and !$done.task.finishDelivery -and !$done.task.readyDelivery) 'success does not trigger email when only failure and timeout are selected, including after restart'
-    $fail=& $q --demo run --no-terminal --json --name '退出码' --finish-events 'failed' --timeout 12 '--' $python $fixture fail | ConvertFrom-Json
+    $resultPush=(Invoke-TestQueue push-list $a.pushView.id).pushes[0]
+    $packet=(Invoke-TestQueue push-preview $resultPush.id $resultPush.events[0].id).message
+    Assert-QueueTest ($resultPush.outcome -eq 'success' -and $packet.Contains('检查成功输出') -and !$packet.Contains('GPUQ_HELLO') -and !$packet.Contains('stderr-ok')) 'saved CLI rule survives restart and success preview excludes command, environment and logs'
+    $fail=& $q --demo run --push $pushFile --no-terminal --json --name '退出码' --finish-events 'failed' --timeout 12 '--' $python $fixture fail | ConvertFrom-Json
     Assert-QueueTest ($fail.task.showTerminal -eq $false -and $null -eq $fail.task.terminalPid) 'failed run creates no output window'
     Assert-QueueTest ($LASTEXITCODE -eq 7 -and $fail.task.status -eq 'paused' -and $fail.task.pauseCause -eq 'failed' -and $fail.task.remainingSeconds -gt 1180 -and $fail.task.exitCode -eq 7) 'failed experiment exit code'
     Assert-QueueTest ((Invoke-TestQueue logs $fail.task.id).log.Contains('BACKGROUND_FAILURE_错误')) 'windowless failure preserves stderr in personal history'
@@ -136,6 +143,8 @@ try {
         Start-Sleep -Milliseconds 150
     }
     Assert-QueueTest ($receipt.finishDelivery -eq 'simulated' -and !$receipt.readyDelivery) 'a real failed CLI experiment triggers only the selected failure reminder'
+    $failedPush=(Invoke-TestQueue push-list $receipt.pushIds[0]).pushes[0]
+    Assert-QueueTest ($failedPush.outcome -eq 'failure' -and $failedPush.events.Count -eq 1 -and $failedPush.members[0].exitCode -eq 7) 'real failure produces one result packet at the start of the pause'
     $null=Invoke-TestQueue cancel $fail.task.id
     $null=Invoke-TestQueue pause
     $first=Invoke-TestQueue submit --no-terminal --name '保留后调试再执行' --env 'GPUQ_HELLO=保留' '--' $python $fixture tree
@@ -190,7 +199,7 @@ try {
     Start-Sleep -Milliseconds 500
     Assert-QueueTest ($null -eq (Get-Process -Id $child -ErrorAction SilentlyContinue)) 'job cancellation reaps descendant'
     Assert-QueueTest ((Invoke-TestQueue wait $second.task.id --timeout 8).task.status -eq 'succeeded') 'next task starts after release'
-    $tree=Invoke-TestQueue submit --name '断电恢复' --finish-events 'failed' '--' $python $fixture tree
+    $tree=Invoke-TestQueue submit --push $pushFile --name '断电恢复' --finish-events 'failed' '--' $python $fixture tree
     $id=$tree.task.id
     $child=0
     for ($i=0;$i -lt 24;$i++) {
@@ -206,6 +215,8 @@ try {
     $interrupted=(Invoke-TestQueue get $id).task
     Assert-QueueTest ($interrupted.status -eq 'paused' -and $interrupted.pauseCause -eq 'interrupted' -and !$interrupted.commandRunning -and $interrupted.attempt -eq 1 -and $interrupted.canEditCommand) 'interrupted experiment is reserved, not run twice'
     Assert-QueueTest ((Invoke-TestQueue get $id).task.finishDelivery -in 'pending','simulated') 'service interruption follows the failure reminder selection'
+    $interruptedPush=(Invoke-TestQueue push-list $tree.pushView.id).pushes[0]
+    Assert-QueueTest ($interruptedPush.outcome -eq 'failure' -and $interruptedPush.members[0].result -eq 'interrupted' -and $interruptedPush.events.Count -eq 1) 'service loss produces a single interruption push without replaying the experiment'
     $null=Invoke-TestQueue cancel $id
     $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $probe=Join-Path $testRoot 'ConsoleProbe.exe'

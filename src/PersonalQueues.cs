@@ -126,11 +126,12 @@ namespace LabQueue
             reply.tasks=own.Select((j,i)=>{var item=j.View(caller,config);item.personalPosition=i+1;return item;}).ToList();
             return reply;
         }
-        Reply Batch(Caller caller,Submission[] items,Reply reply)
+        Reply Batch(Caller caller,Submission[] items,Reply reply,PushSpec group)
         {
             if(items==null || items.Length<1 || items.Length>50 || items.Any(x=>x==null))
                 return Reply.Fail("invalid","一次请提交 1 至 50 个实验。");
             var accepted=new List<Record>();
+            int originalCount=state.pushes.Count;
             bool committed=false;
             try{
                 foreach(var item in items){
@@ -141,13 +142,17 @@ namespace LabQueue
                         return error;
                     }
                     accepted.Add(job);
+                    if(item.push!=null)AttachPush(caller,item.push,new[]{job},null);
                 }
+                if(group!=null)AttachPush(caller,group,accepted.ToArray(),reply,true);
                 Save();committed=true;
             }catch(IOException){return Reply.Fail("storage_error",fault);}
-            finally{if(!committed)foreach(var j in accepted)state.jobs.Remove(j);}
+            catch(Problem p){return Reply.Fail(p.Code,p.Message);}
+            finally{if(!committed){foreach(var j in accepted)state.jobs.Remove(j);RollbackPushes(originalCount);}}
             var own=PrivateJobs(caller.Sid);
             var pending=Waiting();
             reply.tasks=accepted.Select(j=>Positioned(caller,j,pending,own)).ToList();
+            foreach(var t in reply.tasks)t.pushIds=PushIds(caller.Sid,t.id);
             reply.personalQueue=PersonalView(caller.Sid,own.Count);
             reply.message="已按顺序提交 "+accepted.Count+" 个实验，"+accepted.Count(j=>j.personal)+" 个进入个人队列。";
             return reply;

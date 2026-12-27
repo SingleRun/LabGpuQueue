@@ -82,6 +82,7 @@ namespace LabQueue
         // Keep the v1 reader below for an existing installation, while new
         // queue files should never be written with the legacy version number.
         public int version=2;
+        public List<PushRule> pushes=new List<PushRule>();
         public bool paused;
         public string lastSid;
         public Dictionary<string,PersonalPolicy> personalPolicies=new Dictionary<string,PersonalPolicy>();
@@ -123,10 +124,11 @@ namespace LabQueue
             try
             {
                 state=File.Exists(path)? Common.Parse<QueueState>(File.ReadAllText(path,Common.Utf8)):new QueueState();
-                if(state==null || (state.version!=1 && state.version!=2) || state.jobs==null)
+                if(state==null || (state.version!=1 && state.version!=2 && state.version!=3) || state.jobs==null)
                     throw new InvalidDataException("队列状态格式不受支持。");
                 if(state.personalPolicies==null)state.personalPolicies=new Dictionary<string,PersonalPolicy>();
                 if(state.version==1)UpgradeQueues();
+                RecoverPushes();
                 ledger=new UsageLedger(dir,DateTime.UtcNow);
                 mail=new MailCenter(dir);
                 var j=Running;
@@ -150,10 +152,12 @@ namespace LabQueue
 
         void Save()
         {
+            var previousPushes=state.pushes;
             try
             {
                 // Publish the release and the next owner's position in the same durable snapshot.
                 FillPublicQueue();
+                EvaluatePushes();
                 // Only finished history is bounded. Never evict a waiting experiment.
                 var expired=state.jobs.Where(j=>j.endedAt!=null).OrderByDescending(j=>j.endedAt).Skip(150).ToList();
                 foreach(var j in expired) state.jobs.Remove(j);
@@ -169,6 +173,7 @@ namespace LabQueue
             }
             catch(Exception ex)
             {
+                state.pushes=previousPushes;
                 fault="保存队列失败，已停止派发。请管理员检查磁盘和权限。";
                 throw new IOException(fault,ex);
             }
@@ -263,7 +268,7 @@ namespace LabQueue
         // serializer limit so existing tasks can finish, notify, or be frozen.
         Reply CheckGrowth()
         {
-            return snapshotLength>=Common.MaxJsonChars-2*Common.MaxBytes?
+            return (long)snapshotLength+state.pushes.Sum(r=>(long)r.ReservedChars)>=Common.MaxJsonChars-2*Common.MaxBytes?
                 Reply.Fail("queue_full","共享队列存储空间不足，请等待已有实验结束后再提交。"):null;
         }
         Reply Enqueue(Caller caller,Submission req,out Record entry,bool adopt=false)
@@ -333,7 +338,7 @@ namespace LabQueue
                 if(entry.sid!=caller.Sid) return Reply.Fail("denied","只能认领到自己的实验。");
                 if(!entry.Manual || entry.pid!=null || (entry.status!="ready" && entry.status!="running" && entry.status!="queued"))
                     return Reply.Fail("invalid_state","只能绑定本人尚未认领进程的自行启动任务。");
-                if(req.name!=null || req.minutes!=0 || req.notify!=null) return Reply.Fail("invalid","绑定已有任务时沿用原有的名称、时限和邮件提醒。");
+                if(req.name!=null || req.minutes!=0 || req.notify!=null || req.push!=null) return Reply.Fail("invalid","绑定已有任务时沿用原有的名称、时限和邮件提醒。");
                 if(entry.status=="ready" && Common.Date(entry.readyUntil)<=DateTime.UtcNow)
                     return Reply.Fail("expired","启动时间已过，请重新排队。");
             }
@@ -350,6 +355,10 @@ namespace LabQueue
                         return Reply.Fail("use_existing","请认领到已轮到的任务 "+slot.id+"。");
                     var error=Enqueue(caller,req,out entry,true);
                     if(error!=null) return error;
+                    if(req.push!=null){
+                        try{AttachPush(caller,req.push,new[]{entry},null);}
+                        catch(Problem p){state.jobs.Remove(entry);return Reply.Fail(p.Code,p.Message);}
+                    }
                 }
                 entry.pid=req.pid;entry.instance=req.instance;entry.program=sample.program;
                 if(!entry.pauseOnTurn && (entry==Running || (Running==null && Blocked()==null && Waiting().FirstOrDefault()==entry)))
@@ -369,10 +378,17 @@ namespace LabQueue
             {
                 if(stopped) return Reply.Fail("stopping","服务正在停止。");
                 if(req==null || String.IsNullOrEmpty(req.op)) return Reply.Fail("invalid","缺少操作。");
+                if(req.op=="submit-agent" || req.op=="submit-batch-agent" || req.op=="adopt-agent")
+                    req.op=req.op.Substring(0,req.op.Length-6);
                 if(req.op=="client")return new Reply{update=UpdateStatus(caller,req)};
                 if((checking || frozen) && req.op!="status" && req.op!="get" && req.op!="usage")
                     return Reply.Fail("maintenance","调度服务正在更新，请稍后按原任务编号查询。");
                 if(req.op=="update-cancel")return CancelUpdate(caller,req.target);
+                if(req.op.StartsWith("push-",StringComparison.Ordinal)){
+                    if(fault!=null && req.op!="push-list")return Reply.Fail("storage_error",fault);
+                    try {return HandlePush(caller,req);}
+                    catch(Problem problem){return Reply.Fail(problem.Code,problem.Message);}
+                }
                 if(req.op.StartsWith("mail-",StringComparison.Ordinal))return mail.Configure(caller,req);
                 if(req.op=="set-pause-policy")return SetPolicy(caller,req);
                 if(!checking && !frozen && fault==null)
@@ -414,12 +430,18 @@ namespace LabQueue
                 Reply error;
                 switch(req.op)
                 {
-                    case "submit-batch":return Batch(caller,req.items,reply);
+                    case "submit-batch":return Batch(caller,req.items,reply,req.push);
                     case "personal-queue":return ConfigurePersonal(caller,req,reply);
                     case "submit":
                         error=Enqueue(caller,req,out entry);
                         if(error!=null) return error;
-                        try {Save();} catch {state.jobs.Remove(entry);throw;}
+                        int originalCount=state.pushes.Count;
+                        try {
+                            if(req.push!=null)AttachPush(caller,req.push,new[]{entry},reply);
+                            Save();
+                        }
+                        catch(Problem p){state.jobs.Remove(entry);RollbackPushes(originalCount);return Reply.Fail(p.Code,p.Message);}
+                        catch {state.jobs.Remove(entry);RollbackPushes(originalCount);throw;}
                         break;
                     case "adopt":
                         error=Adopt(caller,req,ref entry);
@@ -498,6 +520,7 @@ namespace LabQueue
                     if(caller.Admin)reply.hasUnfinishedTasks=Running!=null || state.jobs.Any(j=>j.Pending);
                     reply.update=UpdateStatus(caller,req);
                     reply.mail=mail.View(caller,req.mailDetails);
+                    reply.pushCounts=CountPushes(caller.Sid);
                     var current=Running;
                     var debugging=current!=null && current.status=="paused"?current.sid:null;
                     reply.gpu=debugging==null || gpu==null?gpu:gpu.DuringReservation(debugging);
@@ -526,6 +549,7 @@ namespace LabQueue
                 else if(entry!=null)
                 {
                     reply.task=Positioned(caller,entry,pending,own);
+                    if(reply.task.mine)reply.task.pushIds=PushIds(caller.Sid,entry.id);
                     if(entry.personal && (req.op=="submit" || req.op=="adopt"))
                         reply.message="已加入个人队列，第 "+reply.task.personalPosition+" 项。"+(reply.personalQueue.paused?"自动补位已暂停。":"");
                 }

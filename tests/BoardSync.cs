@@ -302,6 +302,99 @@ namespace LabQueue
             await Wait("!document.querySelector('[data-job]')");
         }
         static Task<string> HistoryKeyFocus(){return Js("document.querySelector('[name=command]').focus()");}
+        static async Task CheckPushes()
+        {
+            Check(Cli("status").paused,"push UI test only uses a paused, isolated demo");
+            await Click("[data-nav=agent]");
+            await Click("[data-agent-tab='1']");
+            await WaitFor(".push-target");
+            await Click(".push-target:first-child .btn");
+            await WaitFor(".push-target .btn[aria-pressed=true]");
+            Check(Cli("agent-targets --saved").targets.Single().isDefault,"default desktop thread is shared with the CLI");
+            if(directory!=null)await Save("codex-targets");
+            await TextButton(".push-target button","测试");
+            Check(!Cli("push-list").pushes.Any(),"opening connection test does not send before confirmation");
+            await TextButton("dialog button","确认测试");
+            await WaitFor(".push-record");
+            await Click("[data-nav=queue]");
+            await Click("[data-action=submit]");
+            await Fill("name","图像重建 · 基线复现");
+            await Fill("command","whoami.exe");
+            await Click(".push-option input");
+            await WaitFor(".push-target.selected");
+            Check(await Js("document.querySelector('[name=push-success]').value==='' && document.querySelector('[data-action=save-push]').disabled")=="true",
+                "suggestions are placeholders until explicitly inserted");
+            if(directory!=null)await Save("codex-message");
+            foreach(var key in new[]{"success","failure"}){
+                await Js("document.querySelector('[name=push-"+key+"]').focus()");
+                foreach(var type in new[]{"keyDown","keyUp"})
+                    await Core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",json.Serialize(new{
+                        type,key="Tab",code="Tab",windowsVirtualKeyCode=9,nativeVirtualKeyCode=9}));
+                await Wait("document.querySelector('[name=push-"+key+"]').value.length>30");
+            }
+            Check(await Js("document.activeElement.name==='push-failure' && document.activeElement.selectionStart===document.activeElement.value.length")=="true",
+                "native Tab inserts both templates with the caret at the end");
+            await Js("document.execCommand('undo')");
+            await Wait("document.querySelector('[name=push-failure]').value===''");
+            await Fill("push-failure","核对日志与退出码，列出失败原因。");
+            await TextButton(".push-editor button","消息预览");
+            await Wait("document.querySelector('.preview-box').textContent.includes('核对日志与退出码')");
+            await Click("[data-action=save-push]");
+            await WaitFor(".submit-form");
+            Check(await Js("document.querySelector('[name=command]').value==='whoami.exe' && document.querySelector('.push-option input').checked")=="true",
+                "message preview keeps edited text and returns to the original experiment draft");
+            await Click("dialog [type=submit]");
+            await WaitFor("[data-job]");
+            var first=Cli("status").tasks.Single(t=>t.Active);
+            Check(Cli("get "+first.id).task.pushIds.Length==1,"desktop submission and push are one service operation");
+            await Click("[data-action=batch-submit]");
+            await TextButton(".modes button","自行启动");await Fill("name","学习率 0.01");
+            await Click(".add-experiment");await TextButton(".modes button","自行启动");await Fill("name","学习率 0.02");
+            await Click(".add-experiment");await TextButton(".modes button","自行启动");await Fill("name","学习率 0.03");
+            await Click(".wide-batch > .push-option input");
+            await WaitFor(".push-target.selected");
+            await Click(".push-members label:nth-child(2) input");
+            await Fill("push-success","请汇总两次训练的指标。");await Fill("push-failure","请检查异常日志。");
+            if(directory!=null)await Save("codex-batch");
+            await Click("[data-action=save-push]");
+            await Click("dialog [type=submit]");
+            await Wait("document.querySelectorAll('[data-personal]').length===3");
+            var group=Cli("push-list").pushes.First();
+            Check(group.members.Count==2 && group.members[0].name=="学习率 0.01" && group.members[1].name=="学习率 0.03",
+                "batch checkboxes attach one summary to the exact non-contiguous subset");
+            await Click("[data-action=push-group]");
+            await WaitFor(".push-members label");
+            await Click(".push-members label:first-child input");await Click(".push-members label:nth-child(2) input");
+            await Fill("push-success","对比两组结果。");await Fill("push-failure","检查日志。");
+            await WaitFor(".push-target.selected");
+            if(directory!=null){
+                await Save("codex-group");
+                var size=form.ClientSize;
+                form.ClientSize=new Size(850,640);await Save("codex-group-small");
+                Check(await Js(@"(()=>{const d=document.querySelector('dialog'),a=d.querySelector('.modal-actions').getBoundingClientRect();
+                    return d.scrollWidth<=d.clientWidth+1 && a.bottom<=innerHeight && a.top>0})()")=="true",
+                    "group editor keeps its save action in view at small desktop size");
+                form.ClientSize=size;
+            }
+            await Click("[data-action=save-push]");
+            await Wait("!document.querySelector('dialog')");
+            await Click("[data-nav=agent]");await Click("[data-agent-tab='2']");
+            await Wait("document.querySelectorAll('.push-record').length===4");
+            await TextButton(".push-record button","暂停推送");
+            await Wait("document.querySelector('.push-record').textContent.includes('恢复推送')");
+            Check(Cli("push-list").pushes.First().paused,"post-submission group can pause independently from jobs");
+            await TextButton(".push-record button","恢复推送");
+            await Wait("document.querySelector('.push-record').textContent.includes('暂停推送')");
+            if(directory!=null)await Save("codex-progress");
+            await TextButton(".push-record button","查看消息");
+            await Wait("document.querySelector('dialog pre')?.textContent.includes('连接测试')");
+            await Click(".modal-head button");
+            foreach(var job in Cli("status").tasks.Where(t=>t.Active))Cli("cancel "+job.id);
+            await Click("[data-nav=queue]");await Click(".refresh");
+            await Wait("!document.querySelector('[data-job]')");
+            Check(Cli("push-list").pushes.Single(r=>r.outcome=="test").events.Single().state=="simulated",
+                "demo never sends a connection test to a real session");
+        }
         static async Task Exercise()
         {
             await WaitFor("[data-mode=demo][data-page=usage] [data-date]");
@@ -569,6 +662,7 @@ namespace LabQueue
             await Click(".modal-head button");
             await Click("[data-nav=queue]");
             await CheckPersonalQueue();
+            await CheckPushes();
             await Click("header [data-window=minimize]");
             await Task.Delay(400);
             Check(form.WindowState==FormWindowState.Minimized && !web.Visible,"minimize button hides the WebView");
@@ -680,14 +774,22 @@ namespace LabQueue
             Application.SetCompatibleTextRenderingDefault(false);
             int result=1;
             bool live=args.Length>1 && args[1]=="--live-meter";
-            using(form=new Board(!live,!live){StartPosition=FormStartPosition.Manual,Location=new Point(-16000,-16000),ShowInTaskbar=false})
+            using(form=new Board(!live,!live){ShowInTaskbar=false})
             {
+                // Capture the real first-show bounds before moving the test window offscreen.
+                var startup=Rectangle.Empty;
+                form.Load+=(s,e)=>{startup=form.Bounds;form.Location=new Point(-16000,-16000);};
                 web=form.Controls.OfType<WebView2>().Single();
                 NotifyIcon finalIcon=null;
                 form.Shown+=async (s,e)=>{
                     try {
+                        var work=Screen.FromRectangle(startup).WorkingArea;
+                        Check(work.Contains(startup) && Math.Abs((startup.Left-work.Left)-(work.Right-startup.Right))<=1 &&
+                            Math.Abs((startup.Top-work.Top)-(work.Bottom-startup.Bottom))<=1,
+                            "first launch centers the final window size inside the monitor work area");
                         if(live)await CheckLiveMeter();
                         else{
+                            if(args.Length>1)directory=Directory.CreateDirectory(args[1]).FullName;
                             await Exercise();
                             if(args.Length>1)await Render(args[1]);
                         }

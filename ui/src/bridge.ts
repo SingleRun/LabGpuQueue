@@ -39,7 +39,7 @@ export function call(op:string,params:object={}):Promise<Response>{
       requests.delete(seq)
       clearTimeout(timer)
       if(data.ok)resolve(data)
-      else reject(new Error(data.message||'操作失败，请刷新后重试。'))
+      else reject(Object.assign(new Error(data.message||'操作失败，请刷新后重试。'),{code:data.code}))
     })
     try {
       if(!web)throw new Error('桌面连接不可用。')

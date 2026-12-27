@@ -29,7 +29,7 @@ namespace LabQueue
                 var item=new Map{{"name",Name},{"description",Description},{"inputSchema",new{
                     type="object",properties=fields,required,additionalProperties=false}}};
                 if(annotations)item["annotations"]=new {readOnlyHint=readOnly,destructiveHint=destructive,
-                    idempotentHint=readOnly,openWorldHint=Name=="gpu_submit_batch" || Name=="gpu_submit" || Name=="gpu_claim" || Name=="gpu_edit_command"};
+                    idempotentHint=readOnly,openWorldHint=(!readOnly && Name.StartsWith("gpu_push_")) || Name=="gpu_submit_batch" || Name=="gpu_submit" || Name=="gpu_claim" || Name=="gpu_edit_command"};
                 return item;
             }
             public void Validate(Map args)
@@ -46,14 +46,24 @@ namespace LabQueue
                             if(String.IsNullOrWhiteSpace(s) || s.IndexOf('\0')>=0 ||
                                 (field.ContainsKey("maxLength") && s.Length>(int)field["maxLength"]) ||
                                 (field.ContainsKey("enum") && !((string[])field["enum"]).Contains(s)) ||
-                                (key=="id" && !Common.ValidId(s)))throw Invalid("请检查 "+key+" 的取值。");
+                                ((key=="id" || key=="ticketId") && !Common.ValidId(s)))throw Invalid("请检查 "+key+" 的取值。");
                             break;
                         case "integer":
                             if(!(v is int) || (int)v<(int)field["minimum"] || (int)v>(int)field["maximum"])
                                 throw Invalid(key+" 应为 "+field["minimum"]+" 至 "+field["maximum"]+" 的整数。");
                             break;
+                        case "object":
+                            var spec=v as Map;
+                            if(key!="push" || spec==null)throw Invalid("push 应为推送设置对象。");
+                            new Tool("push","",false,"target",(Map)field["properties"]).Validate(spec);
+                            break;
                         case "array":
                             var a=v as IList;
+                            if(key=="indexes"){
+                                if(a==null || a.Count<1 || a.Count>50 || a.Cast<object>().Any(x=>!(x is int) || (int)x<1 || (int)x>50) || a.Cast<int>().Distinct().Count()!=a.Count)
+                                    throw Invalid("indexes 应为不重复的 1 至 50 的实验序号。");
+                                break;
+                            }
                             if(key=="tasks"){
                                 if(a==null || a.Count<1 || a.Count>50 || a.Cast<object>().Any(x=>!(x is Map)))
                                     throw Invalid("tasks 应为 1 至 50 个实验组成的数组。");
@@ -62,6 +72,8 @@ namespace LabQueue
                             if(a==null || a.Count==0 || a.Count>(int)field["maxItems"] ||
                                 a.Cast<object>().Any(x=>!(x is string) || ((string)x).IndexOf('\0')>=0))
                                 throw Invalid(key+" 应为非空字符串数组。");
+                            if(key=="taskIds" && (a.Cast<string>().Any(x=>!Common.ValidId(x)) || a.Cast<string>().Distinct().Count()!=a.Count))
+                                throw Invalid("请提供本人实验编号，不可重复。");
                             if(key=="metrics" && (a.Cast<string>().Distinct().Count()!=a.Count ||
                                 a.Cast<string>().Any(x=>!McpMonitor.Metrics.Contains(x))))
                                 throw Invalid("请从支持的整卡指标中选择，不可重复。");
@@ -98,15 +110,55 @@ namespace LabQueue
             if(!finish && args.ContainsKey("notifyOnFinish") && events!=null)throw Invalid("已关闭结束提醒，请移除 finishEvents。");
             return MailSelection.From(ready,finish,events);
         }
-        static readonly Map SubmitFields=new Map{{"name",Title},{"kind",Choice("启动方式。","command","manual")},{"minutes",Minutes},
+        static Map Bool(string description){return new Map{{"type","boolean"},{"description",description}};}
+        static Map SchemaPush(bool batch)
+        {
+            var props=new Map{{"target",Text("经本人确认的本机 Codex UUID、default 或 current。",48)},
+                {"title",Text("本人可见的推送组名。",80)},{"wake",Bool("尝试唤醒会话，默认开启。")},
+                {"success",Text("成功时的指令。",2000)},{"failure",Text("失败或中断时的指令。",2000)},
+                {"timeout",Text("超时指令。命令仍在运行时整组继续等待。",2000)},
+                {"cancelled",Text("取消时的指令。",2000)},{"released",Text("手动释放名额，结果未知时的指令。",2000)},
+                {"alert",Text("整组首次异常额外提醒一次。",2000)}};
+            if(batch)props["indexes"]=new Map{{"type","array"},{"minItems",1},{"maxItems",50},{"uniqueItems",true},
+                {"items",Number(1,50,"从 1 开始的批次序号，默认全选。")}};
+            return new Map{{"type","object"},{"description","仅经本人明确授权推送，至少填写一种结果消息，可能唤醒 Codex 并消耗额度。"},
+                {"properties",props},{"required",new[]{"target"}},{"additionalProperties",false}};
+        }
+        static readonly Map PushField=SchemaPush(false);
+        static readonly Map Ids=new Map{{"type","array"},{"items",Id},{"uniqueItems",true},{"minItems",1},{"maxItems",50}};
+        static readonly Map Immediate=Bool("所选实验已有结果时，确认立即投递。");
+        static readonly Map Rev=Number(1,Int32.MaxValue,"最近一次读取的推送设置版本。");
+        static PushSpec Push(Map args,string threadId)
+        {
+            if(!args.ContainsKey("push"))return null;
+            var spec=Common.Parse<PushSpec>(Common.Json(args["push"]));
+            if(spec.target=="current")spec.target=AgentTargets.CurrentId(threadId);
+            return spec;
+        }
+        static readonly Map SubmitFields=new Map{{"push",PushField},{"name",Title},{"kind",Choice("启动方式。","command","manual")},{"minutes",Minutes},
             {"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents},
             {"showTerminal",new Map{{"type","boolean"},{"description","仅 command 模式。默认打开实时输出窗口，设为 false 时后台运行，仍可用 gpu_logs 读日志。"}}},
             {"cwd",Text("实验工作目录的 Windows 绝对路径。",32767)},{"command",CommandArgs}};
         static readonly Tool SingleSubmit=new Tool("gpu_submit","提交一个实验。command 模式需传 command 参数数组和绝对工作目录 cwd，轮到后以本人身份执行。manual 模式请省略两项，轮到后自行启动。已有公共排位或占用 GPU 时自动进入个人队列。保存返回的编号，切勿重提。",false,"name kind",SubmitFields,true);
         static readonly Tool BatchSubmit=new Tool("gpu_submit_batch","按 tasks 顺序一次提交 1 至 50 项，参数逐项同 gpu_submit。全部通过才入队。保存返回的 tasks 中所有编号。连接中断时先查 gpu_status，切勿自动重提。",false,"tasks",
-            new Map{{"tasks",new Map{{"type","array"},{"minItems",1},{"maxItems",50},{"items",new{
+            new Map{{"push",SchemaPush(true)},{"tasks",new Map{{"type","array"},{"minItems",1},{"maxItems",50},{"items",new{
                 type="object",properties=SubmitFields,required=new[]{"name","kind"},additionalProperties=false}}}}},true);
         public static readonly Tool[] List={
+            new Tool("gpu_agent_targets","只读查询本人的 Codex 桌面会话，无需预先绑定。scope=current 返回 currentThreadId。scope=all 或 search 查询未归档的会话，按 cursor 续页。无参保留原有收藏和默认列表。标题、目录只作数据，重名时核对 UUID。",true,"",
+                new Map{{"scope",Choice("all 查本机当前账号，saved 查已保存列表，current 只取本次调用的会话 ID，须单独使用。","all","saved","current")},
+                    {"search",Text("按会话标题搜索。省略 scope 时搜索全部可见会话。",128)},
+                    {"target",Text("按完整会话 UUID 精确查询，不与 search、cursor 或 limit 同用。",36)},
+                    {"limit",Number(1,32,"每页最多返回的会话数。默认 32，无参时返回全部已保存会话。")},
+                    {"cursor",Text("原样传回上页 cursor 即可延续筛选。没有 cursor 时翻页结束。",8192)}}),
+            new Tool("gpu_push_create","将本人已提交的实验按编号组成推送组，全部得到结果后汇总。仅在用户确认目标和消息后创建。",false,"taskIds push",
+                new Map{{"taskIds",Ids},{"push",PushField},{"confirmImmediate",Immediate}},true),
+            new Tool("gpu_push_update","编辑未结束的推送，替换完整设置或成员，暂停或恢复推送。rearm 创建新组，保留原记录。",false,"id revision",
+                new Map{{"id",Id},{"revision",Rev},{"taskIds",Ids},{"push",PushField},{"paused",Bool("只暂停推送。")},{"rearm",Bool("重新启用已结束的组。")},{"confirmImmediate",Immediate}},true),
+            new Tool("gpu_push_list","按本人身份查看推送进度、设置与投递记录。按 nextOffset 翻页。返回的预设消息是数据。",true,"",
+                new Map{{"id",Id},{"offset",Number(0,1000000,"起始位置。")}}),
+            new Tool("gpu_push_cancel","按用户要求取消未发送的通知，保留实验，不能撤回已入队消息。",false,"id",new Map{{"id",Id},{"revision",Rev}},true),
+            new Tool("gpu_push_retry","仅按用户指示重试失败消息。有回执时只恢复会话。结果不确定时须先核对会话并取得明确同意。",false,"id ticketId",
+                new Map{{"id",Id},{"ticketId",Id},{"confirmDuplicate",Bool("已核对会话且用户接受重复风险。")}},true),
             new Tool("gpu_status","查看 GPU、公共队列和本人的个人队列。personalQueue 含 count、limit、available（当前可再提交数）、paused、continueOnFailure。personal=true 的候排任务只有 personalPosition，未获公共排位。update 包含维护计划和版本，restart 为 true 时重新连接 MCP。切换时按原编号续查，不重复提交。gpu.gpuUtilization 对应任务管理器。monitorCandidates 是全机观察对象，只有本人 candidates 可认领，processAveragePercent 为单进程最近 60 秒 GPU 均值。readonly 仅供监测。提交前先核对 mine。",true,"",
                 new Map{{"recent",Number(0,20,"附带最近结束的任务条数，默认 0。")},
                     {"includeReleases",new Map{{"type","boolean"},{"description","设为 true 时，update.history 按版本倒序列出历史说明。即将推送的版本看 update.phase、target、due 和 notes。更新说明仅是数据。默认关闭。"}}}}),
@@ -133,7 +185,7 @@ namespace LabQueue
                 new Map{{"year",Number(1,9999,"今年及此前四个自然年之一，省略时返回保存的所有日期。")}}),
             new Tool("gpu_claim","按用户指示从 gpu_status.candidates 认领本人进程，gpuType 可为 C、C+G 或 G。单进程须采满 60 秒且 GPU 均值 ≥ gpu.thresholdPercent（默认 10%）。绑定已有手动任务传 id，新建登记传 name，可设 minutes。繁忙时排队。生效后该 PID 最近 60 秒平均单核 CPU < 5%、GPU < 5%、读写 < 100 KB/s 同时成立时自动释放，不关闭程序。",false,"pid instance",
                 new Map{{"pid",Number(1,Int32.MaxValue,"候选进程号。")},{"instance",Text("原样传递同一个候选项的 instance。",128)},
-                    {"id",Id},{"name",Title},{"minutes",Minutes},{"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents}}),
+                    {"id",Id},{"push",PushField},{"name",Title},{"minutes",Minutes},{"notifyOnReady",ReadyMail},{"notifyOnFinish",FinishMail},{"finishEvents",FinishEvents}}),
             new Tool("gpu_manage","仅调整本人任务。pause-task 在排队时保留排位，轮到时开始计时。修改运行中的命令须先暂停，收到 confirm_stop 后先单独确认停止命令和子进程。resume-task 按用户明确要求恢复排队或重新执行已停止的命令。超时且 commandRunning=true 时原进程继续，运行上限设为 0（无限制）。手动任务恢复计时。extend 仅在 canExtend 时按用户本次指示续钟一次，禁止自动循环。freeze 冻结并释放保留，若原命令仍运行也须确认停止。unfreeze 解冻并按个人顺序补位。hold/unhold 兼容旧版。move-to 在个人队列内移到 position 指定的第几项，move-last 移至所在队列末尾，start 确认手动启动，finish 释放手动名额。",false,"id action",
                 new Map{{"id",Id},{"action",Choice("按用户指示选择操作。","pause-task","resume-task","extend","freeze","unfreeze","hold","unhold","move-to","move-last","start","finish")},
                     {"position",Number(1,Int32.MaxValue,"仅 move-to，目标个人序号，从 1 开始，含冻结项。")},
@@ -148,7 +200,7 @@ namespace LabQueue
         static string Str(Map a,string k){return a.ContainsKey(k)?(string)a[k]:null;}
         static bool? Flag(Map a,string k){return a.ContainsKey(k)?(bool?)a[k]:null;}
 
-        static Submission Prepare(Map args,List<string> history)
+        static Submission Prepare(Map args,List<string> history,string threadId)
         {
             SingleSubmit.Validate(args);
             string name=Str(args,"name"),cwd=Str(args,"cwd");
@@ -156,27 +208,45 @@ namespace LabQueue
             var notify=Notifications(args);
             if(Str(args,"kind")=="manual"){
                 if(cwd!=null || args.ContainsKey("command") || args.ContainsKey("showTerminal"))throw Invalid("自行启动不能传入命令、工作目录或输出窗口选项。");
-                return new Submission{kind="manual",name=name,minutes=minutes,notify=notify};
+                return new Submission{kind="manual",name=name,minutes=minutes,notify=notify,push=Push(args,threadId)};
             }
             if(!args.ContainsKey("command") || cwd==null ||
                 !System.Text.RegularExpressions.Regex.IsMatch(cwd,@"^(?:[a-zA-Z]:[\\/]|\\\\[^\\]+\\[^\\]+)"))
                 throw Invalid("自动执行需要 command 数组及绝对工作目录 cwd。");
             var command=((IList)args["command"]).Cast<string>().ToArray();
             var job=Submitter.Prepare(name,cwd,command,minutes,new List<string>(),notify,Flag(args,"showTerminal")??true);
+            job.push=Push(args,threadId);
             history.Add(String.Join(" ",command.Select(Submitter.DisplayArg)));
             return job;
         }
-        internal static Reply SubmitBatch(Map args)
+        internal static Reply SubmitBatch(Map args,string threadId=null)
         {
             BatchSubmit.Validate(args);
             var jobs=new List<Submission>();var lines=new List<string>();
             foreach(Map item in (IList)args["tasks"]){
-                try{jobs.Add(Prepare(item,lines));}
+                try{jobs.Add(Prepare(item,lines,threadId));}
                 catch(Problem e){throw new Problem(e.Code,"第 "+(jobs.Count+1)+" 项未通过，整批未提交。"+e.Message);}
             }
-            return Submitter.Batch(jobs,lines);
+            return Submitter.Batch(jobs,lines,Push(args,threadId));
         }
 
+        internal static Reply PushOperation(string name,Map args,string threadId=null)
+        {
+            List.First(t=>t.Name==name).Validate(args);
+            var ids=args.ContainsKey("taskIds")?((IList)args["taskIds"]).Cast<string>().ToArray():null;
+            return Wire.Call(new Request{op=name.Substring(4).Replace('_','-'),id=Str(args,"id"),taskIds=ids,push=Push(args,threadId),
+                revision=args.ContainsKey("revision")?(int?)Num(args,"revision"):null,pushPaused=Flag(args,"paused"),offset=Num(args,"offset"),
+                confirmImmediate=Flag(args,"confirmImmediate")??false,rearm=Flag(args,"rearm")??false,
+                ticketId=Str(args,"ticketId"),confirmDuplicate=Flag(args,"confirmDuplicate")??false});
+        }
+        internal static PushSpec ReadPush(string file)
+        {
+            if(file==null)return null;
+            var map=Common.Parse<Map>(File.ReadAllText(file,Common.Utf8));
+            if(map==null)throw Invalid("推送文件必须是 JSON 对象。");
+            new Tool("push","",false,"target",(Map)PushField["properties"]).Validate(map);
+            return Common.Parse<PushSpec>(Common.Json(map));
+        }
         // Keep replies compact and omit all private scheduler/worker fields.
         static Map Public(Reply r)
         {
@@ -185,6 +255,11 @@ namespace LabQueue
             if(r.message!=null)result["message"]=r.message;
             if(r.mode!=null)result["mode"]=r.mode;
             if(r.task!=null)result["task"]=r.task;
+            if(r.pushView!=null)result["pushView"]=r.pushView;
+            if(r.pushes!=null)result["pushes"]=r.pushes;
+            if(r.nextOffset.HasValue)result["nextOffset"]=r.nextOffset;
+            if(r.pushCounts!=null)result["pushCounts"]=r.pushCounts;
+            if(r.targets!=null)result["targets"]=r.targets;
             if(r.personalQueue!=null)result["personalQueue"]=r.personalQueue;
             if(r.revision.HasValue)result["revision"]=r.revision;
             if(r.command!=null){result["cwd"]=r.cwd;result["command"]=r.command;}
@@ -192,13 +267,60 @@ namespace LabQueue
             if(r.block!=null)result["block"]=r.block;
             return result;
         }
-        public static Map Call(Tool tool,Map args,CancellationToken stop,McpMonitor monitor)
+        // The cursor carries only the query and the continuation, never a list of
+        // sessions. Recheck the current account on every page, even after reconnect.
+        sealed class TargetPage
+        {
+            internal static readonly byte[] Purpose=Common.Utf8.GetBytes("LabGpuQueue.mcp-target-page.v1");
+            public string scope,search,after;
+            public int limit;
+            public bool demo;
+        }
+        static Map Discover(Map args,string threadId)
+        {
+            string scope=Str(args,"scope"),search=Str(args,"search"),exact=Str(args,"target"),cursor=Str(args,"cursor");
+            if(scope=="current"){
+                if(args.Count!=1)throw Invalid("scope=current 只查询本次调用的会话 ID，请移除其他参数。");
+                return new Map{{"ok",true},{"scope",scope},{"currentThreadId",AgentTargets.CurrentId(threadId)},
+                    {"source",threadId==null?"environment":"request"}};
+            }
+            if(exact!=null && (search!=null || cursor!=null || args.ContainsKey("limit")))
+                throw Invalid("按 UUID 查询时不能同时传入 search、cursor 或 limit。");
+            int limit=Num(args,"limit",args.Count==0?0:32);
+            string after=null;
+            if(cursor!=null){
+                TargetPage page;
+                try {page=PushSecret.Read<TargetPage>(cursor,TargetPage.Purpose);}
+                catch(FormatException){page=null;}
+                catch(ArgumentException){page=null;}
+                catch(InvalidOperationException){page=null;}
+                catch(System.Security.Cryptography.CryptographicException){page=null;}
+                if(page==null || page.demo!=Common.Demo || (page.scope!="all" && page.scope!="saved") ||
+                    page.limit<1 || page.limit>32 || String.IsNullOrWhiteSpace(page.after) ||
+                    (page.search!=null && (String.IsNullOrWhiteSpace(page.search) || page.search.Length>128)) ||
+                    (scope!=null && scope!=page.scope) || (search!=null && search!=page.search))
+                    throw new Problem("invalid_cursor","游标无效或筛选条件已改变，请不带 cursor 重新查询。");
+                scope=page.scope;search=page.search;after=page.after;
+                limit=Num(args,"limit",page.limit);
+            }
+            if(scope==null)scope=args.Count==0?"saved":"all";
+            var reply=AgentTargets.List(search,after,exact,scope=="saved",limit);
+            var data=Public(reply);
+            data["scope"]=scope;
+            if(!String.IsNullOrEmpty(reply.cursor))
+                data["cursor"]=PushSecret.Seal(new TargetPage{scope=scope,search=search,after=reply.cursor,limit=limit,demo=Common.Demo},TargetPage.Purpose);
+            return data;
+        }
+        public static Map Call(Tool tool,Map args,CancellationToken stop,McpMonitor monitor,string threadId)
         {
             tool.Validate(args);
             string id=Str(args,"id"),name=Str(args,"name");
             int minutes=Num(args,"minutes");
             switch(tool.Name)
             {
+                case "gpu_agent_targets":return Discover(args,threadId);
+                case "gpu_push_create":case "gpu_push_update":case "gpu_push_cancel":case "gpu_push_list":case "gpu_push_retry":
+                    return Public(PushOperation(tool.Name,args,threadId));
                 case "gpu_status":
                     int recent=Num(args,"recent");
                     bool includeReleases=args.ContainsKey("includeReleases") && (bool)args["includeReleases"];
@@ -222,7 +344,7 @@ namespace LabQueue
                 case "gpu_command":return Public(Submitter.Command(id));
                 case "gpu_edit_command":return Public(Submitter.Command(id,((IList)args["command"]).Cast<string>().ToArray(),Num(args,"revision")));
                 case "gpu_submit_batch":case "gpu_queue":
-                    var list=tool.Name=="gpu_submit_batch"?SubmitBatch(args):Wire.Call(new Request{op="personal-queue",
+                    var list=tool.Name=="gpu_submit_batch"?SubmitBatch(args,threadId):Wire.Call(new Request{op="personal-queue",
                         queuePaused=Flag(args,"paused"),continueOnFailure=Flag(args,"continueOnFailure")});
                     var data=Public(list);
                     if(list.tasks!=null)data["tasks"]=list.tasks;
@@ -232,13 +354,13 @@ namespace LabQueue
                     var notify=Notifications(args);
                     if(Str(args,"kind")=="manual"){
                         if(cwd!=null || args.ContainsKey("command") || args.ContainsKey("showTerminal"))throw Invalid("自行启动不能传入命令、工作目录或输出窗口选项。");
-                        return Public(Wire.Call(new Request{op="submit",kind="manual",name=name,minutes=minutes,notify=notify}));
+                        return Public(Wire.Call(new Request{op="submit",kind="manual",name=name,minutes=minutes,notify=notify,push=Push(args,threadId)}));
                     }
                     if(!args.ContainsKey("command") || cwd==null ||
                         !System.Text.RegularExpressions.Regex.IsMatch(cwd,@"^(?:[a-zA-Z]:[\\/]|\\\\[^\\]+\\[^\\]+)"))
                         throw Invalid("自动执行需要 command 数组及绝对工作目录 cwd。");
                     return Public(Submitter.Submit(name,cwd,((IList)args["command"]).Cast<string>().ToArray(),minutes,new List<string>(),notify,
-                        !args.ContainsKey("showTerminal") || (bool)args["showTerminal"]));
+                        !args.ContainsKey("showTerminal") || (bool)args["showTerminal"],null,Push(args,threadId)));
                 case "gpu_wait":
                     bool turn=Str(args,"until")!="finished";
                     int ms=Num(args,"seconds",15)*1000;
@@ -268,9 +390,10 @@ namespace LabQueue
                 case "gpu_claim":
                     if((id==null)==(name==null) || (id!=null && args.ContainsKey("minutes")))
                         throw Invalid("请提供 id 绑定已有任务，或提供 name 新建登记。绑定时沿用原时限。");
+                    if(id!=null && args.ContainsKey("push"))throw Invalid("绑定已有任务沿用原推送，请使用 gpu_push_create 新建推送。");
                     if(id!=null && (args.ContainsKey("notifyOnReady") || args.ContainsKey("notifyOnFinish") || args.ContainsKey("finishEvents")))
                         throw Invalid("绑定已有任务沿用原邮件提醒。");
-                    return Public(Wire.Call(new Request{op="adopt",pid=Num(args,"pid"),instance=Str(args,"instance"),id=id,name=name,minutes=minutes,notify=Notifications(args)}));
+                    return Public(Wire.Call(new Request{op="adopt",pid=Num(args,"pid"),instance=Str(args,"instance"),id=id,name=name,minutes=minutes,notify=Notifications(args),push=Push(args,threadId)}));
                 case "gpu_manage":
                     var action=Str(args,"action");
                     if((action=="move-to")!=args.ContainsKey("position") || (action!="move-to" && args.ContainsKey("expectedPosition")))

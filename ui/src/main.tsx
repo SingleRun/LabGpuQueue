@@ -4,6 +4,7 @@ import {Gauge,Activity,ArrowRight,Check,ChevronsDown,Clock3,CircleAlert,History,
 import {call,connect,frameColors,markRelease,refresh,view,restored} from './bridge'
 import {ArrowUpCircle,Bot,Megaphone,SlidersHorizontal} from 'lucide-react'
 import {PausePanel,PauseSettings} from './Pause'
+import {AgentPage,ExistingGroup} from './Push'
 import {AgentGuide} from './AgentGuide'
 import {Updates} from './Updates'
 import {ReleaseBanner,Releases} from './Releases'
@@ -22,10 +23,11 @@ import './releases.css'
 import './agent.css'
 import './pause.css'
 import './personalQueue.css'
+import './push.css'
 
 const titles:Record<Page,string>={queue:'当前队列',history:'历史记录',outside:'队列外计算',usage:'我的用量',monitor:'实时监测',performance:'性能分析',updates:'系统更新',releases:'版本动态',agent:'Agent 接入',settings:'调度设置'}
 const icons={queue:ListOrdered,history:History,outside:TriangleAlert,usage:ChartNoAxesColumn,monitor:Activity,performance:Gauge,updates:ArrowUpCircle,releases:Megaphone,agent:Bot,settings:SlidersHorizontal}
-type Overlay={kind:'submit';options:SubmitOptions}|{kind:'detail'|'edit-command';job:Job}|{kind:'confirm';op:string;job:Job}|{kind:'mail'}
+type Overlay={kind:'submit';options:SubmitOptions}|{kind:'detail'|'edit-command';job:Job}|{kind:'confirm';op:string;job:Job}|{kind:'mail'|'push'}
 type Message={text:string;alert?:boolean}
 type ClockHandle={mark:()=>void}
 const clock=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false})
@@ -63,7 +65,7 @@ function App(){
   const pendingRestore=useRef(false)
   async function restart(){
     const draft=draftRef.current
-    if(busy||restarting.current||!init?.installed||overlay?.kind==='mail'||overlay?.kind==='confirm'||overlay?.kind==='edit-command'||
+    if((document.querySelector('dialog[open]')&&overlay?.kind!=='submit')||busy||restarting.current||!init?.installed||overlay?.kind==='mail'||overlay?.kind==='confirm'||overlay?.kind==='edit-command'||
        (overlay?.kind==='submit'&&!draft))return
     restarting.current=true
     try{
@@ -138,7 +140,7 @@ function App(){
         if(ready&&lastReady.current!==ready.id){
           lastReady.current=ready.id
           notify({text:'轮到你的实验了，请自行启动并认领进程。'})
-          setPage('queue')
+          if(!document.querySelector('dialog[open]'))setPage('queue')
         }
         setPage(p=>s.mode==='readonly'?(p==='usage'||p==='performance'||p==='agent'||p==='releases'?p:'monitor'):(p==='monitor'?'queue':p))
       })
@@ -155,7 +157,7 @@ function App(){
   useEffect(()=>{
     const keys=(e:KeyboardEvent)=>{
       if(e.key==='F5'||(e.ctrlKey&&e.key.toLowerCase()==='r')){e.preventDefault();refresh()}
-      if(!overlay&&e.ctrlKey&&e.key>='1'&&e.key<='5'){
+      if(!overlay&&!document.querySelector('dialog[open]')&&e.ctrlKey&&e.key>='1'&&e.key<='5'){
         const btn=document.querySelectorAll<HTMLButtonElement>('nav button')[+e.key-1]
         if(btn){e.preventDefault();btn.click()}
       }
@@ -232,7 +234,7 @@ function App(){
             </button></div>
         })}
         <button data-action="mail" title="邮件提醒" aria-label="邮件提醒" onClick={()=>setOverlay({kind:'mail'})}><Mail/><span>邮件提醒</span></button>
-        <button data-nav="agent" aria-current={page==='agent'?'page':undefined} title="Agent 接入 · MCP 使用指南" aria-label="Agent 接入 · MCP 使用指南" onClick={()=>go('agent')}><Bot/><span>Agent 接入</span><small>MCP</small></button>
+        <button data-nav="agent" aria-current={page==='agent'?'page':undefined} title="Agent 接入 · MCP 使用指南" aria-label="Agent 接入 · MCP 使用指南" onClick={()=>go('agent')}><Bot/><span>Agent 接入</span>{s.pushCounts?.attention?<small className="warn-count">{s.pushCounts.attention}</small>:<small>MCP</small>}</button>
         <button data-nav="releases" aria-current={page==='releases'?'page':undefined} title={unread?'版本动态 · 有未读更新':'版本动态'} aria-label="版本动态" onClick={()=>go('releases')}>
           <Megaphone/><span>版本动态</span>{unread&&<i className="release-unread" aria-label="有未读更新"/>}
         </button>
@@ -279,7 +281,7 @@ function App(){
           <span className="push">查看详情</span><ArrowRight/></button>}
         {page==='history'&&!historyReady?<div className="panel empty">正在读取历史记录…</div>:
           (isQueue||page==='history')&&<Jobs key={page} state={s} history={!isQueue} act={act} openGuide={()=>go('agent')}
-            openBatch={()=>submit({batch:true})} connected={connected&&!busy}/>}
+            openPush={()=>setOverlay({kind:'push'})} openBatch={()=>submit({batch:true})} connected={connected&&!busy}/>}
         {page==='monitor'&&<>
           <div className="banner"><Info/><span>当前为本机只读监测。管理员安装共享服务后，即可提交实验和查看实验室队列。</span>
             <button className="link push" onClick={()=>go('agent')}><Bot/>用 Agent 查 GPU</button></div>
@@ -292,7 +294,7 @@ function App(){
         {page==='updates'&&canManage&&<Updates state={s} connected={connected} restart={restart}/>}
         {page==='releases'&&<Releases current={current} catalog={init.releases??[]} u={u} notice={notice} canRestart={canRestart}
           restart={restart} disabled={busy||!connected} markSeen={markSeen}/>}
-        {page==='agent'&&<AgentGuide key={s.mode} mode={s.mode} path={init.mcpPath} user={user} notify={notify}/>}
+        {page==='agent'&&<AgentPage key={s.mode} state={s} notify={notify}><AgentGuide mode={s.mode} path={init.mcpPath} user={user} notify={notify}/></AgentPage>}
         {!demo&&<Performance visible={page==='performance'} gpu={s.gpu} notify={notify}/>}
         {page==='usage'&&(s.usage?<Usage report={s.usage} mode={s.mode} gpuError={!!s.gpu?.error} year={year} chooseYear={setYear} loading={loadedYear!==year}/>:<div className="panel empty">{failure?'暂时无法读取个人用量。':'正在读取个人用量…'}</div>)}
         {page==='queue'&&s.gpu?.counterWarning&&<div className="footnote"><Info/>{s.gpu.counterWarning}</div>}
@@ -302,6 +304,7 @@ function App(){
     </div>
     {overlay?.kind==='submit'&&(overlay.options.batch?<BatchSubmit state={s} cwd={init.cwd} close={close} done={r=>{close();go('queue');notify({text:r.message||'批量实验已提交'})}}/>:
       <Submit state={s} options={overlay.options} saveDraft={saveDraft} restart={upgrade&&connected?restart:undefined} cwd={init.cwd} close={close} done={r=>{close();go('queue');notify({text:r.message||(r.task?.pid?'已认领计算进程':'实验已提交')})}}/>)}
+    {overlay?.kind==='push'&&<ExistingGroup demo={demo} close={close} done={()=>{close();notify({text:'推送已创建，可在「Agent 接入 → 推送记录」查看进度'})}}/>}
     {overlay?.kind==='mail'&&<MailDialog state={s} close={close}/>}
     {overlay?.kind==='edit-command'&&<EditCommand job={overlay.job} current={s.tasks.find(j=>j.id===overlay.job.id)} close={close} done={()=>{close();notify({text:'命令已修改，任务状态和排位保持不变'})}}/>}
     {overlay?.kind==='detail'&&<Details job={s.tasks.find(j=>j.id===overlay.job.id)??overlay.job} admin={s.admin} close={close} act={act}/>}

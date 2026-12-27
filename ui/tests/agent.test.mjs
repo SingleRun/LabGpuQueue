@@ -31,6 +31,15 @@ test('editing a running command requires separate stop consent, a fresh revision
   assert.ok(!promptExamples('readonly').some(({text})=>text.includes('gpu_edit_command')))
 })
 
+test('discovery examples cover the caller, title search and paging without prebinding',()=>{
+  const guide=new Map(toolGuide('service')).get('gpu_agent_targets')
+  for(const key of ['search','scope=all','cursor','scope=current'])assert.ok(guide.includes(key))
+  const examples=promptExamples('service')
+  assert.match(examples.find(x=>x.label==='查找会话').text,/scope=current.*search.*cursor.*不创建推送/)
+  assert.match(examples.find(x=>x.label==='结果推送').text,/scope=current.*确认.*gpu_submit.*current.*不要猜测/)
+  assert.match(new Map(toolGuide('demo')).get('gpu_agent_targets'),/模拟会话/)
+})
+
 test('demo registration cannot replace the shared queue and has no real process claims',()=>{
   assert.notEqual(serverName('demo'),serverName('service'))
   assert.ok(registration(path,'demo','cli').endsWith("' --demo mcp"))
@@ -42,6 +51,6 @@ test('read-only help offers monitoring only, while shared help covers the curren
   assert.deepEqual(toolGuide('readonly').map(([name])=>name),['gpu_status','gpu_monitor'])
   assert.ok(promptExamples('readonly').every(({text})=>!text.includes('gpu_submit')))
   assert.deepEqual(toolGuide('service').map(([name])=>name),[
-    'gpu_status','gpu_submit_batch','gpu_queue','gpu_monitor','gpu_get','gpu_submit','gpu_command','gpu_edit_command','gpu_wait','gpu_logs','gpu_usage','gpu_claim','gpu_manage','gpu_cancel'])
+    'gpu_status','gpu_submit_batch','gpu_queue','gpu_monitor','gpu_get','gpu_submit','gpu_command','gpu_edit_command','gpu_wait','gpu_logs','gpu_usage','gpu_claim','gpu_manage','gpu_cancel','gpu_agent_targets','gpu_push_create','gpu_push_update','gpu_push_list','gpu_push_cancel','gpu_push_retry'])
   assert.ok(promptExamples('service').some(({text})=>text.includes('gpu_submit')&&text.includes('gpu_wait')&&text.includes('原编号')))
 })

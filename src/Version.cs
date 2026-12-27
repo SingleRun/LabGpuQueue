@@ -5,6 +5,6 @@ namespace LabQueue
 {
     internal static class BuildVersion
     {
-        internal const string Value="1.8.1";
+        internal const string Value="1.9.1";
     }
 }

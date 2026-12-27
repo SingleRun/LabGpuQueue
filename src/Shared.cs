@@ -36,6 +36,7 @@ namespace LabQueue
         public ClaimActivity claimActivity;
         public MailSelection notify;
         public string readyDelivery,finishDelivery;
+        public string[] pushIds;
         public bool mine,personal;
         public int? personalPosition;
         public int? position, exitCode, pid, timeLimitMinutes;
@@ -102,6 +103,13 @@ namespace LabQueue
         public List<TaskInfo> tasks;
         public PersonalQueueView personalQueue;
         public Card gpu;
+        public PushCounts pushCounts;
+        public List<PushView> pushes;
+        public PushView pushView;
+        public int? nextOffset;
+        public List<AgentTarget> targets;
+        public string cursor,currentThreadId;
+        public PushPacket delivery;
         public UsageReport usage;
         public MailView mail;
         public UpdateView update;
@@ -114,6 +122,7 @@ namespace LabQueue
     }
     public class Submission
     {
+        public PushSpec push;
         public string name,payload,kind;
         public int minutes;
         public bool showTerminal=true;
@@ -123,6 +132,12 @@ namespace LabQueue
     {
         public string op, id, instance;
         public Submission[] items;
+        public string[] taskIds;
+        public bool confirmImmediate,rearm;
+        public bool? pushPaused;
+        public string ticketId,deliveryKey,receipt,deliveryState;
+        public int offset;
+        public bool confirmDuplicate;
         public int position;
         public int? expectedPosition,personalLimit,previousPersonalLimit;
         public bool? queuePaused,continueOnFailure,expectedPersonal;
@@ -273,6 +288,12 @@ namespace LabQueue
         {
             try
             {
+                if(request.push!=null || (request.items!=null && Array.Exists(request.items,x=>x!=null && x.push!=null))){
+                    AgentTargets.Resolve(request.push);
+                    if(request.items!=null)foreach(var row in request.items)if(row!=null)AgentTargets.Resolve(row.push);
+                    // An older service must reject this whole submission instead of silently omitting its notifications.
+                    if(request.op=="submit" || request.op=="submit-batch" || request.op=="adopt")request.op+="-agent";
+                }
                 // Identification permits the service to check our SID, but not to act as us.
                 using(var pipe=Client(Common.Pipe))
                 {

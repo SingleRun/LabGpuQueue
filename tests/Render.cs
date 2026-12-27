@@ -236,7 +236,7 @@ namespace LabQueue
             await WaitFor("[data-page=agent] [data-guide=config]");
             Check(await Js(@"document.querySelector('[data-guide=config]').textContent==="+json.Serialize("codex mcp add lab_gpu_queue -- '"+launcher+"' mcp")+@" &&
                 document.querySelector('.agent-check').textContent.includes('service') && document.querySelector('.agent-check').textContent.includes('LAB\\chen') &&
-                document.querySelectorAll('.agent-tools dt').length===14 && !document.querySelector('[data-nav=updates],[data-nav=settings]')")=="true",
+                document.querySelectorAll('.agent-tools dt').length===20 && !document.querySelector('[data-nav=updates],[data-nav=settings]')")=="true",
                 "ordinary users can discover the MCP guide with launcher path, expected identity and all shared tools");
             await TextButton(".agent-topics button","提交并等待");
             await Save("agent");

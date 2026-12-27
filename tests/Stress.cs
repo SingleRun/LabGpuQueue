@@ -86,6 +86,13 @@ namespace LabQueue
             await Wait("document.querySelector('dialog pre')?.textContent.includes('暂无日志')");
             await Click(".modal-head button");
             await Click("[data-nav=outside]");
+            await Click("[data-nav=agent]");
+            await Click("[data-agent-tab='1']");
+            await Wait("document.querySelector('.push-target')");
+            await Click("[data-agent-tab='2']");
+            await Click(".record-title .primary");
+            await Wait("document.querySelector('.push-editor .push-members label')");
+            await Click(".modal-head button");
             await Click("[data-nav=queue]");
             await Wait("document.querySelectorAll('[data-personal]').length===4");
             await Click("[data-action=expand-personal]");

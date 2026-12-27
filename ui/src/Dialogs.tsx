@@ -5,6 +5,8 @@ import {Actions,JobTime,Status,type Action} from './Jobs'
 import {call,refresh} from './bridge'
 import {WindowStrip} from './WindowFrame'
 import {CommandInput,useCommandHistory} from './CommandInput'
+import {PushEditor,PushOption} from './Push'
+import {groupIndexes,type PushSpec} from './pushModel'
 import {CommandDetails} from './CommandDetails'
 import {defaultMail,mailSelection,MailDelivery,MailOptions,MailSettings} from './Mail'
 
@@ -26,7 +28,7 @@ export function MailDialog({state,close,back=false}:{state:Snapshot;close:()=>vo
     <MailSettings state={state} back={close} lock={lock} label={back?'返回提交实验':'完成'}/>
   </Modal>
 }
-export type SubmitDraft={mode:Mode;name:string;cwd:string;command:string;showTerminal?:boolean;limit:string;mail:typeof defaultMail;choice:string}
+export type SubmitDraft={push?:PushSpec;mode:Mode;name:string;cwd:string;command:string;showTerminal?:boolean;limit:string;mail:typeof defaultMail;choice:string}
 export type SubmitOptions={job?:Job;process?:ProcessInfo;draft?:SubmitDraft;batch?:boolean}
 export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,restart}:{state:Snapshot;options:SubmitOptions;cwd:string;close:()=>void;done:(r:Response)=>void;saveDraft:(v:SubmitDraft|null)=>void;restart?:()=>void}){
   const [mode,change]=useState<Mode>(o.draft?.mode??(o.job||o.process?'adopt':'command'))
@@ -38,9 +40,10 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
   const [error,fail]=useState(''),[busy,setBusy]=useState(false)
   const [mail,updateMail]=useState(o.draft?.mail??defaultMail)
   const [settings,openSettings]=useState(false)
+  const [push,setPush]=useState<PushSpec|undefined>(o.draft?.push),[editPush,configure]=useState(false)
   const items=s.candidates||[]
   const [choice,setChoice]=useState(o.draft?.choice??(o.process?keyOf(o.process):items.length===1?keyOf(items[0]):''))
-  useEffect(()=>{saveDraft(busy||settings?null:{mode,name,cwd,command,showTerminal,limit,mail,choice})},[busy,settings,mode,name,cwd,command,showTerminal,limit,mail,choice,saveDraft])
+  useEffect(()=>{saveDraft(busy||settings||editPush?null:{mode,name,cwd,command,showTerminal,limit,mail,choice,push})},[busy,settings,editPush,push,mode,name,cwd,command,showTerminal,limit,mail,choice,saveDraft])
   const [refreshing,stamp]=useState(false)
   useEffect(()=>{
     if(!refreshing)return
@@ -59,7 +62,7 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
     if(!canSend||busy)return
     setBusy(true);fail('')
     try {
-      const data=target?{id:target.id}:{name:name.trim(),minutes:Number(limit),notify}
+      const data=target?{id:target.id}:{name:name.trim(),minutes:Number(limit),notify,push}
       const result=mode==='adopt'?await call('adopt',{...data,pid:candidate!.pid,instance:candidate!.instance}):
         await call('submit',{...data,kind:mode,...(mode==='command'?{cwd,command,showTerminal}:{})})
       done(result)
@@ -69,6 +72,8 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
     try{const r=await call('browse',{cwd});if(r.message)setCwd(r.message)}catch(e){fail((e as Error).message)}
   }
   if(settings)return <MailDialog state={s} close={()=>openSettings(false)} back/>
+  if(editPush)return <PushEditor initial={push} manual={mode!=='command'} demo={s.mode==='demo'} close={()=>configure(false)} ids={['1']}
+    options={[{id:'1',name:name||'本次实验',status:'待提交'}]} save={v=>{setPush(v);configure(false)}}/>
   return <Modal title={fixed?'认领计算进程':'提交实验'} close={close} locked={busy} explicitClose>
     <form onSubmit={submit} autoComplete="off" className="submit-form">
       {restart&&<div className="banner"><Info/>新版 v{s.update?.desktop} 已就绪<button type="button" className="link push" disabled={busy} onClick={restart}>保存草稿并重启</button></div>}
@@ -103,6 +108,7 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
       {!target&&<label className="limit">最长运行时间<input type="number" name="minutes" min="0" step="1" max={s.maxMinutes||525600} value={limit} onChange={e=>setLimit(e.target.value)}/>分钟
         <span>填 0 {s.maxMinutes?'使用管理员上限 '+s.maxMinutes+' 分钟':mode==='manual'?'未绑定默认 60 分钟，认领后按空闲释放':mode==='adopt'?'不设时限，仍按空闲释放':'不设上限'}</span></label>}
       {target?<MailDelivery job={target}/>:<MailOptions mail={s.mail} manual={mode!=='command'} value={mail} change={v=>{updateMail(v);fail('')}} settings={()=>openSettings(true)}/>}
+      {!target&&s.pushCounts&&<PushOption value={push} edit={()=>configure(true)} clear={()=>setPush(undefined)}/>}
       {(mailError||error)&&<div role="alert" className="form-error">{mailError||error}</div>}
       <div className="modal-actions">
         <button type="submit" className="btn primary" disabled={busy||!canSend}>{busy?'提交中…':mode==='adopt'?'确认认领':'提交排队'}</button></div>
@@ -110,7 +116,7 @@ export function Submit({state:s,options:o,cwd:initial,close,done,saveDraft,resta
   </Modal>
 }
 
-type BatchDraft={key:number;name:string;mode:'command'|'manual';cwd:string;command:string;limit:string;showTerminal:boolean;mail:typeof defaultMail}
+type BatchDraft={push?:PushSpec;key:number;name:string;mode:'command'|'manual';cwd:string;command:string;limit:string;showTerminal:boolean;mail:typeof defaultMail}
 function batchRow(key:number,cwd:string):BatchDraft{
   return {key,name:'',mode:'command',cwd,command:'',limit:'0',showTerminal:true,mail:defaultMail}
 }
@@ -132,9 +138,13 @@ export function BatchSubmit({state:s,cwd:initial,close,done}:{state:Snapshot;cwd
   const [settings,openSettings]=useState(false)
   const nextKey=useRef(1),list=useRef<HTMLDivElement>(null)
   const current=rows[selected]
+  const [editPush,configure]=useState<'item'|'group'>()
+  const [group,setGroup]=useState<{spec:PushSpec;ids:string[]}>()
+  const indexes=group?groupIndexes(rows,group.ids):[]
+  const inGroup=indexes.includes(selected+1)
   const available=Math.min(50,s.personalQueue?.available??0)
   const invalid=rows.findIndex(x=>!!batchIssue(x,s))
-  const issue=rows.length>available?'当前还能提交 '+available+' 项，请减少批次或先处理已有实验。':
+  const issue=group&&!indexes.length?'请重新选择推送组成员或关闭分组推送。':rows.length>available?'当前还能提交 '+available+' 项，请减少批次或先处理已有实验。':
     invalid>=0?'第 '+(invalid+1)+' 项'+batchIssue(rows[invalid],s):''
   useEffect(()=>{
     const el=list.current?.children[selected]
@@ -152,6 +162,7 @@ export function BatchSubmit({state:s,cwd:initial,close,done}:{state:Snapshot;cwd
     setRows(v=>[...v,item]);setSelected(rows.length);fail('')
   }
   function remove(i:number){
+    if(group)setGroup({...group,ids:group.ids.filter(id=>id!==String(rows[i].key))})
     setRows(v=>v.filter((_,n)=>n!==i))
     setSelected(i<selected?selected-1:Math.min(selected,rows.length-2));fail('')
   }
@@ -163,12 +174,25 @@ export function BatchSubmit({state:s,cwd:initial,close,done}:{state:Snapshot;cwd
     e.preventDefault();if(issue||busy)return
     setBusy(true);fail('')
     try{
-      const items=rows.map(x=>({kind:x.mode,name:x.name.trim(),minutes:Number(x.limit),notify:mailSelection(x.mail),
+      const items=rows.map(x=>({kind:x.mode,name:x.name.trim(),minutes:Number(x.limit),notify:mailSelection(x.mail),push:x.push,
         ...(x.mode==='command'?{cwd:x.cwd,command:x.command,showTerminal:x.showTerminal}:{})}))
-      done(await call('submit-batch',{items}))
+      done(await call('submit-batch',{items,push:group?{...group.spec,indexes}:undefined}))
     }catch(e){fail((e as Error).message);setBusy(false)}
   }
   if(settings)return <MailDialog state={s} close={()=>openSettings(false)} back/>
+  if(editPush){
+    const together=editPush==='group'
+    const options=rows.map((x,i)=>({id:String(x.key),name:x.name||'第 '+(i+1)+' 项',status:'待提交'}))
+    return <PushEditor demo={s.mode==='demo'} manual={!together&&current.mode==='manual'} choose={together} options={options}
+      ids={together?(group?.ids??options.map(x=>x.id)):[String(current.key)]} initial={together?group?.spec:current.push}
+      close={()=>configure(undefined)} save={(spec,ids)=>{
+        if(together){
+          setGroup({spec,ids})
+          setRows(v=>v.map(x=>ids.includes(String(x.key))?{...x,push:undefined}:x))
+        }else update({push:spec})
+        configure(undefined)
+      }}/>
+  }
   return <Modal title="批量提交实验" close={close} locked={busy} explicitClose>
     <form onSubmit={submit} autoComplete="off" className="submit-form wide-batch">
       <p className="muted">按列表顺序提交。每人最多占一个公共排位或 GPU 名额，其余实验在个人队列中等待。</p>
@@ -178,7 +202,7 @@ export function BatchSubmit({state:s,cwd:initial,close,done}:{state:Snapshot;cwd
           <div className="batch-list" ref={list}>{rows.map((x,i)=><div className={'batch-line '+(i===selected?'chosen':'')} key={x.key}>
             <button type="button" aria-pressed={i===selected} onClick={()=>setSelected(i)}>
               <span className="batch-num">{i+1}</span>
-              <span className="truncate" title={x.name}>{x.name.trim()||'未命名实验'}<small>{x.mode==='manual'?'自行启动':'命令执行'}{batchIssue(x,s)?' · 待填写':''}</small></span>
+              <span className="truncate" title={x.name}>{x.name.trim()||'未命名实验'}<small>{x.mode==='manual'?'自行启动':'命令执行'}{batchIssue(x,s)?' · 待填写':''}{indexes.includes(i+1)?' · 整组推送':x.push?' · 单项推送':''}</small></span>
             </button>
             <button type="button" className="icon tiny" aria-label={'删除第 '+(i+1)+' 项'} disabled={rows.length===1} onClick={()=>remove(i)}><Trash2/></button>
           </div>)}</div>
@@ -198,8 +222,13 @@ export function BatchSubmit({state:s,cwd:initial,close,done}:{state:Snapshot;cwd
           <label className="limit">最长运行时间<input name="minutes" type="number" min="0" step="1" max={s.maxMinutes||525600} required value={current.limit} onChange={e=>update({limit:e.target.value})}/>分钟
             <span>填 0 {s.maxMinutes?'采用管理员上限':current.mode==='manual'?'未绑定时默认 60 分钟':'不设上限'}</span></label>
           <MailOptions mail={s.mail} manual={current.mode==='manual'} value={current.mail} change={mail=>update({mail})} settings={()=>openSettings(true)}/>
+          {s.pushCounts&&(inGroup?<p className="muted">此项已加入整组推送，不再单独发送。</p>:
+            <PushOption value={current.push} label="单独推送此项到 Codex" edit={()=>configure('item')} clear={()=>update({push:undefined})}/>)}
         </div>
       </fieldset>
+      {s.pushCounts&&<PushOption label="整组有结果后推送到 Codex" value={group?.spec} summary={'已选 '+indexes.length+' / '+rows.length+' 项'}
+        edit={()=>configure('group')} clear={()=>setGroup(undefined)}/>}
+      {!group&&rows.some(x=>x.push)&&<p className="muted">保存整组推送时，选中的实验将取消单独推送。</p>}
       <div className="modal-actions">
         {error?<span role="alert" className="form-error">{error}</span>:
           <span className="muted">{issue||'全部通过检查后才会一起入队。'}</span>}

@@ -27,9 +27,15 @@ def cli(*args):
 
 
 class Session:
+    def __init__(self, thread_id=None):
+        self.env = os.environ.copy()
+        self.env.pop("CODEX_THREAD_ID", None)
+        if thread_id is not None:
+            self.env["CODEX_THREAD_ID"] = thread_id
+
     def __enter__(self):
         self.p = subprocess.Popen([exe, "--demo", "mcp"], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
         self.output = queue.Queue()
         self.counter = 0
         def read():
@@ -86,8 +92,11 @@ class Session:
         self.instructions = data["instructions"]
         return data["protocolVersion"]
 
-    def tool(self, tool, error=None, **kwargs):
-        r = self.rpc("tools/call", name=tool, arguments=kwargs)["result"]
+    def tool(self, tool, error=None, meta=None, **kwargs):
+        params = {"name": tool, "arguments": kwargs}
+        if meta is not None:
+            params["_meta"] = meta
+        r = self.rpc("tools/call", **params)["result"]
         data = r["structuredContent"]
         assert json.loads(r["content"][0]["text"]) == data
         assert r["isError"] is (error is not None) and data.get("code") == error, data
@@ -127,9 +136,10 @@ with Session() as c:
           "version negotiation, ping and silent notifications")
     tools = c.rpc("tools/list")["result"]["tools"]
     names = {"gpu_status", "gpu_submit_batch", "gpu_queue", "gpu_submit", "gpu_command", "gpu_edit_command", "gpu_wait", "gpu_get", "gpu_claim",
-             "gpu_manage", "gpu_cancel", "gpu_logs", "gpu_usage", "gpu_monitor"}
+             "gpu_manage", "gpu_cancel", "gpu_logs", "gpu_usage", "gpu_monitor", "gpu_agent_targets", "gpu_push_create", "gpu_push_update",
+             "gpu_push_list", "gpu_push_cancel", "gpu_push_retry"}
     check({t["name"] for t in tools} == names and all(t["inputSchema"]["additionalProperties"] is False for t in tools),
-          "fourteen tools with strict schemas and no service administration")
+          "twenty tools with strict schemas and no service administration")
     instructions = c.instructions
     help_text = {t["name"]: t["description"] for t in tools}
     for source, text in (("initialize", instructions), ("gpu_edit_command", help_text["gpu_edit_command"])):
@@ -200,8 +210,93 @@ with Session() as c:
         c.tool("gpu_submit_batch", "invalid", tasks=invalid)
     c.tool("gpu_submit_batch", "bad_command", tasks=[batch[0], dict(batch[1], command=["gpuq-missing-test-xyz.exe"])])
     check(not c.tool("gpu_status")["tasks"], "invalid batches never leave a public or private task behind")
-    result = c.tool("gpu_submit_batch", tasks=batch)
+    target = "11111111-1111-4111-8111-111111111111"
+    other = "22222222-2222-4222-8222-222222222222"
+    discovery = next(t for t in tools if t["name"] == "gpu_agent_targets")
+    check(discovery["annotations"]["readOnlyHint"] and not discovery["inputSchema"]["required"] and
+          set(discovery["inputSchema"]["properties"]) == {"scope", "search", "target", "limit", "cursor"},
+          "discovery exposes a read-only schema and keeps the legacy no-argument call")
+    for tid in (target, other):
+        cli("agent-bind", tid, "--remove")
+    check(not c.tool("gpu_agent_targets")["targets"], "unbound account starts with an empty saved list")
+    first = c.tool("gpu_agent_targets", scope="all", limit=1)
+    continuation = first["cursor"]
+    last = c.tool("gpu_agent_targets", cursor=continuation)
+    check([t["id"] for t in first["targets"] + last["targets"]] == [target, other] and "cursor" not in last,
+          "discovery pages through unbound targets without repeats")
+    found = c.tool("gpu_agent_targets", search="  训练异常  ")["targets"]
+    check(len(found) == 1 and found[0]["id"] == other and not found[0]["favorite"] and
+          set(found[0]) == {"id", "title", "cwd", "updatedAt", "favorite", "isDefault"} and
+          c.tool("gpu_agent_targets", target=other)["targets"] == found and
+          not c.tool("gpu_agent_targets", search="no match")["targets"] and
+          not c.tool("gpu_agent_targets", scope="saved")["targets"],
+          "title, exact UUID and empty results disclose metadata only and never change bookmarks")
+    c.tool("gpu_agent_targets", "target_missing", target="33333333-3333-4333-8333-333333333333")
+    for bad in ({"scope": "all-users"}, {"user": "another"}, {"threadId": target}, {"search": " "},
+                {"search": "x"*129}, {"search": "x", "target": target}, {"target": "bad"}, {"limit": True},
+                {"limit": 0}, {"limit": 33}, {"scope": "current", "limit": 1}, {"scope": "current", "search": "x"}):
+        c.tool("gpu_agent_targets", "invalid", **bad)
+    for bad in ({"cursor": "invalid"}, {"cursor": continuation, "search": "changed"},
+                {"cursor": continuation, "scope": "saved"}, {"cursor": continuation[:-8]+"AAAAAAAA"}):
+        c.tool("gpu_agent_targets", "invalid_cursor", **bad)
+    check(True, "invalid, modified and cross-filter cursors cannot silently switch queries")
+    current = {"target": "current", "success": "check", "cancelled": "report"}
+    c.tool("gpu_agent_targets", "no_thread", scope="current")
+    c.tool("gpu_submit", "no_thread", kind="manual", name="unknown target", push=current)
+    c.tool("gpu_submit_batch", "no_thread", tasks=[batch[0],dict(batch[1],push=current)])
+    check(not c.tool("gpu_status")["tasks"], "missing caller cannot create a misdirected task or partial batch")
+    with Session(thread_id=target) as alternate:
+        alternate.init("2025-11-25")
+        for ctx, expected in (({}, target), ({"threadId": other}, other), ({"threadId": target}, target), ({}, target)):
+            got = alternate.tool("gpu_agent_targets", scope="current", meta=ctx)
+            assert got["currentThreadId"] == expected and got["source"] == ("request" if ctx else "environment")
+        for invalid in (None, "", 7, "not-a-uuid", "00000000-0000-0000-0000-000000000000"):
+            alternate.tool("gpu_agent_targets", "no_thread", scope="current", meta={"threadId": invalid})
+        alternate.tool("gpu_submit", "no_thread", kind="manual", name="bad meta", push=current, meta={"threadId": ""})
+        check(alternate.tool("gpu_agent_targets", cursor=continuation)["targets"] == found,
+              "per-call thread identity overrides the environment, fails closed, and cursor survives reconnect")
+    observed = c.tool("gpu_agent_targets", scope="current", meta={"threadId": other})
+    c.tool("gpu_agent_targets", "no_thread", scope="current")
+    check(observed["currentThreadId"] == other, "per-call identity is never cached for the next request")
+    unbound = c.tool("gpu_submit", kind="manual", name="no bookmark", push=current, meta={"threadId": other})
+    check(unbound["pushView"]["push"]["target"] == other, "single push uses the caller before any GUI binding")
+    c.tool("gpu_cancel", id=unbound["task"]["id"], confirm=True)
+    unbound_batch = c.tool("gpu_submit_batch", tasks=[dict(batch[0], push=current),batch[2]],
+                           push=dict(current, indexes=[2]), meta={"threadId": other})
+    item = c.tool("gpu_push_list", id=unbound_batch["tasks"][0]["pushIds"][0])["pushes"][0]
+    check(item["push"]["target"] == other == unbound_batch["pushView"]["push"]["target"],
+          "a batch and its independent item use the same request thread")
+    for row in unbound_batch["tasks"]:
+        c.tool("gpu_cancel", id=row["id"], confirm=True)
+    cli("agent-bind", target, "--default")
+    saved = c.tool("gpu_agent_targets")["targets"]
+    check(any(t["id"] == target and t["isDefault"] for t in saved), "CLI binding is visible to MCP")
+    settings = {"target": "default", "success": "summarize", "failure": "read logs", "cancelled": "review cancellations"}
+    for wrong in (dict(settings, unknown=True), {"target": target}, dict(settings, target="invalid"), dict(settings, success=" ")):
+        c.tool("gpu_submit", "invalid", name="invalid-push", kind="manual", push=wrong)
+    c.tool("gpu_submit_batch", "invalid", tasks=batch, push=dict(settings, indexes=[1, 1]))
+    c.tool("gpu_submit_batch", "invalid", tasks=batch, push=dict(settings, indexes=[1, 4]))
+    check(not c.tool("gpu_status")["tasks"], "invalid push settings reject the entire submission")
+    batch[1]["push"] = dict(settings, wake=False)
+    result = c.tool("gpu_submit_batch", tasks=batch, push=dict(settings, indexes=[1, 3]))
     head, second, third = result["tasks"]
+    group = result["pushView"]
+    check(group["push"]["target"] == target and [x["id"] for x in group["members"]] == [head["id"], third["id"]]
+          and second["pushIds"] != head["pushIds"] and cli("push-list", second["pushIds"][0])["pushes"][0]["push"]["wake"] is False,
+          "MCP batch supports a group, an independent item and a resolved default target")
+    selection = [second["id"], third["id"]]
+    custom = c.tool("gpu_push_create", push=current, taskIds=selection, meta={"threadId": other})["pushView"]
+    check(custom["push"]["target"] == other, "post-submission group targets the caller without using its saved default")
+    paused = c.tool("gpu_push_update", id=custom["id"], revision=1, paused=True)["pushView"]
+    c.tool("gpu_push_update", "conflict", id=custom["id"], revision=1, paused=False)
+    check(paused["paused"] and c.tool("gpu_push_list", id=custom["id"])["pushes"][0]["revision"] == 2,
+          "MCP group editing requires the current revision")
+    changed = c.tool("gpu_push_update", id=custom["id"], revision=2, taskIds=[head["id"]], paused=False,
+                     push=dict(current, title="changed"), meta={"threadId": target})["pushView"]
+    check(len(changed["members"]) == 1 and changed["push"]["title"] == "changed" and changed["push"]["target"] == target,
+          "membership and messages can change together with a different current thread")
+    c.tool("gpu_push_cancel", id=custom["id"], revision=3)
+    c.tool("gpu_push_retry", "invalid_state", id=custom["id"], ticketId="0"*16)
     check(head["position"] == 1 and not head["personal"] and second["personalPosition"] == 1
           and third["personalPosition"] == 2 and not second["showTerminal"] and second["notify"]["failure"]
           and third["notify"]["ready"] and result["personalQueue"]["count"] == 2,
@@ -228,6 +323,15 @@ with Session() as c:
           "resuming promotion skips the frozen item and grants exactly one public place")
     for row in (second, third):
         c.tool("gpu_cancel", id=row["id"], confirm=True)
+    c.tool("gpu_push_create", "confirm_immediate", taskIds=selection, push=settings)
+    historical = c.tool("gpu_push_create", taskIds=selection, push=settings, confirmImmediate=True)["pushView"]
+    for _ in range(35):
+        event = c.tool("gpu_push_list", id=historical["id"])["pushes"][0]["events"][0]
+        if event["state"] == "simulated":
+            break
+        time.sleep(0.15)
+    check(event["state"] == "simulated" and "review cancellations" in cli("push-preview", historical["id"], event["id"])["message"],
+          "history requires explicit confirmation and demo preview is the exact protected packet")
     job = c.tool("gpu_submit", kind="manual", name="交互实验 · 甲", notifyOnReady=True,
                  notifyOnFinish=True)["task"]
     check(job["notify"] == {"success": True, "failure": True, "timeout": True, "cancelled": False, "ready": True},
@@ -378,7 +482,7 @@ with Session() as c:
           next(t["description"] for t in listed["tools"] if t["name"] == "gpu_edit_command") == help_text["gpu_edit_command"],
           "discovery and initialization publish identical command editing guidance")
     called = c.rpc("tools/call", _meta=meta, name="gpu_status", arguments={})["result"]
-    check(version in discover["supportedVersions"] and len(listed["tools"]) == 14 and called["resultType"] == "complete"
+    check(version in discover["supportedVersions"] and len(listed["tools"]) == 20 and called["resultType"] == "complete"
           and called["structuredContent"]["paused"], "per-request version, discovery and tool calls")
     meta["io.modelcontextprotocol/protocolVersion"] = "unknown"
     check(c.rpc("tools/list", _meta=meta)["error"]["code"] == -32022, "unsupported per-request version reported")

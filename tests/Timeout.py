@@ -59,7 +59,10 @@ def scenario(mode):
         assert service.poll() is None and call("status")["mode"] == "demo"
         if mode == "expiry":
             assert call("queue", "--on-failure", "continue")["personalQueue"]["continueOnFailure"]
-        job = call("submit", "--minutes", "1", "--name", "CPU clock " + mode,
+        push_file = folder / "push.json"
+        push_file.write_text(json.dumps(dict(target="11111111-1111-4111-8111-111111111111",
+                                              timeout="timeout", success="completed", failure="failed")), encoding="utf8")
+        job = call("submit", "--push", push_file, "--minutes", "1", "--name", "CPU clock " + mode,
                    "--", sys.executable, here / "实验 fixture.py", "timeout", mode)
         jid = job["id"]
         first = call("wait", jid, "--turn", "--timeout", "8")
@@ -72,6 +75,12 @@ def scenario(mode):
               and live["canExtend"] and not live["canEditCommand"] and live["remainingSeconds"] > 50
               and all(alive(p) for p in tree) and call("get", next_id)["status"] == "queued",
               mode + " retains the worker, console, descendant and slot at the real runtime limit")
+        def pushed():
+            return call("push-list", job["pushIds"][0])["pushes"][0]
+
+        initial = pushed()
+        check(initial["closedAt"] is None and [e["kind"] for e in initial["events"]] == ["timeout"],
+              mode + " live timeout emits one optional warning with no premature final result")
         if mode == "continue":
             subprocess.run([sys.executable, here / "Mcp.py", exe, jid], env=env, timeout=15, check=True)
             time.sleep(8)
@@ -121,12 +130,19 @@ def scenario(mode):
             check(frozen["status"] == "held" and frozen["pauseExpired"] and not frozen["commandRunning"]
                   and not any(alive(p) for p in tree) and dispatched["status"] == "ready" and 0 <= delay < 5,
                   f"expiry stops the whole command tree, freezes the task and hands off in {delay*1000:.0f} ms")
+            check(pushed()["outcome"] == "timeout" and len(pushed()["events"]) == 1,
+                  "automatic freeze keeps the original timeout notice without duplicate delivery")
             call("unfreeze", jid)
             call("cancel", next_id)
             retry = call("wait", jid, "--turn", "--timeout", "8")
             time.sleep(1)
             check(retry["attempt"] == 2 and call("get", jid)["status"] == "running",
                   "thawing after forced stop gives the saved command a fresh runtime budget")
+        expected = {"continue": None, "success": "success", "failure": "failure", "interrupt": "failure",
+                    "early-freeze": "timeout", "expiry": "timeout"}[mode]
+        rule = pushed()
+        check(rule["outcome"] == expected and len(rule["events"]) == (2 if expected in ("failure", "success") else 1),
+              mode + " real deadline keeps the correct outcome and number of messages")
     finally:
         if service.poll() is None:
             service.kill()

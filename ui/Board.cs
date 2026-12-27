@@ -22,6 +22,12 @@ namespace LabQueue
         public int? expectedPosition,personalLimit,previousPersonalLimit;
         public bool? queuePaused,continueOnFailure,expectedPersonal;
         public DesktopAction[] items;
+        public PushSpec push;
+        public string[] taskIds;
+        public string target,ticketId,search,cursor;
+        public int offset;
+        public bool favorite,isDefault,savedOnly,confirmImmediate,rearm,confirmDuplicate;
+        public bool? pushPaused;
         public bool confirmStop;
         public bool? expectedCommandRunning;
         public string expectedPauseUntil;
@@ -67,12 +73,14 @@ namespace LabQueue
                 cwd.Equals(Environment.SystemDirectory,StringComparison.OrdinalIgnoreCase))
                 cwd=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             FormBorderStyle=FormBorderStyle.None;
-            StartPosition=FormStartPosition.CenterScreen;
+            StartPosition=FormStartPosition.Manual;
             AutoScaleMode=AutoScaleMode.None;
             var work=Screen.FromPoint(Cursor.Position).WorkingArea;
             float scale;
-            using(var g=CreateGraphics()) scale=g.DpiX/96f;
+            // CreateGraphics on the form would create its native window at the default size.
+            using(var g=Graphics.FromHwnd(IntPtr.Zero)) scale=g.DpiX/96f;
             InitializeFrame(scale,work);
+            Location=new Point(work.Left+(work.Width-Width)/2,work.Top+(work.Height-Height)/2);
             BackColor=Color.FromArgb(18,21,29);
             web.DefaultBackgroundColor=BackColor;
             try {Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch {}
@@ -272,10 +280,21 @@ namespace LabQueue
             {
                 case "mail-code":case "mail-confirm":case "mail-remove":case "mail-set":case "mail-clear":case "mail-test":
                     return Wire.Call(new Request{op=a.op,address=a.address,mailSecret=a.mailSecret,verification=a.verification});
+                case "push-jobs":
+                    var owned=Wire.Query("status");
+                    if(!owned.ok)return owned;
+                    return new Reply{tasks=owned.tasks.FindAll(j=>j.mine)};
+                case "agent-targets":return AgentTargets.List(a.search,a.cursor,a.target,a.savedOnly);
+                case "agent-bookmark":return AgentTargets.Bookmark(a.target,a.favorite,a.isDefault);
+                case "push-list":case "push-create":case "push-update":case "push-test":
+                case "push-cancel":case "push-retry":case "push-preview":
+                    return Wire.Call(new Request{op=a.op,id=a.id,push=a.push,taskIds=a.taskIds,revision=a.revision,
+                        pushPaused=a.pushPaused,offset=a.offset,target=a.target,ticketId=a.ticketId,
+                        confirmImmediate=a.confirmImmediate,rearm=a.rearm,confirmDuplicate=a.confirmDuplicate});
                 case "submit":
-                    if(a.kind=="manual")return Wire.Call(new Request{op="submit",kind="manual",name=a.name,minutes=a.minutes,notify=a.notify});
+                    if(a.kind=="manual")return Wire.Call(new Request{op="submit",kind="manual",name=a.name,minutes=a.minutes,notify=a.notify,push=a.push});
                     if(a.kind!="command")return Reply.Fail("invalid","请选择启动方式。");
-                    return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify,a.showTerminal,a.command);
+                    return Submitter.Submit(a.name,(a.cwd??"").Trim().Trim('"'),Native.Split(a.command),a.minutes,new List<string>(),a.notify,a.showTerminal,a.command,a.push);
                 case "submit-batch":
                     if(a.items==null || a.items.Length<1 || a.items.Length>50)return Reply.Fail("invalid","一次请提交 1 至 50 个实验。");
                     var jobs=new List<Submission>();var lines=new List<string>();
@@ -288,8 +307,9 @@ namespace LabQueue
                             catch(Problem ex){return Reply.Fail(ex.Code,"第 "+(jobs.Count+1)+" 项未通过，整批未提交。"+ex.Message);}
                             lines.Add(item.command);
                         }
+                        jobs[jobs.Count-1].push=item.push;
                     }
-                    return Submitter.Batch(jobs,lines);
+                    return Submitter.Batch(jobs,lines,a.push);
                 case "personal-queue":
                     return Wire.Call(new Request{op=a.op,queuePaused=a.queuePaused,continueOnFailure=a.continueOnFailure});
                 case "set-pause-policy":
@@ -307,7 +327,7 @@ namespace LabQueue
                     return Submitter.Command(a.id,Native.Split(a.command),a.revision,a.command);
                 case "adopt":
                     return Wire.Call(new Request{op="adopt",pid=a.pid,instance=a.instance,id=a.id,
-                        name=a.id==null?a.name:null,minutes=a.id==null?a.minutes:0,notify=a.id==null?a.notify:null});
+                        name=a.id==null?a.name:null,minutes=a.id==null?a.minutes:0,notify=a.id==null?a.notify:null,push=a.id==null?a.push:null});
                 case "pause":case "resume":return Wire.Query(a.op);
                 case "logs":
                     if(!Common.ValidId(a.id))break;
@@ -386,7 +406,7 @@ namespace LabQueue
             }
             Reply reply;
             bool kernels=a.op=="exportKernels";
-            bool change=a.op!="read-command" && a.op!="logs" && a.op!="copy" && a.op!="copy-guide" && a.op!="browse" && a.op!="exportGpu" && !kernels;
+            bool change=a.op!="push-jobs" && a.op!="agent-targets" && a.op!="push-list" && a.op!="push-preview" && a.op!="read-command" && a.op!="logs" && a.op!="copy" && a.op!="copy-guide" && a.op!="browse" && a.op!="exportGpu" && !kernels;
             if(change && editing){Post(new {type="reply",seq=a.seq,data=Reply.Fail("busy","上一个操作正在处理。")});return;}
             if(change)editing=true;
             try

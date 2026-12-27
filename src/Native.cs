@@ -242,7 +242,7 @@ namespace LabQueue
         public void Dispose() {if(handle!=IntPtr.Zero) {Native.CloseHandle(handle);handle=IntPtr.Zero;}}
     }
 
-    // Only the installed worker and output console are started by the service. No paths or arguments from
+    // Only installed GPU, notification and console helpers are started by the service. No paths or arguments from
     // the experiment cross this boundary. The worker decrypts its job as the submitting user.
     internal sealed class Experiment : IDisposable
     {
@@ -331,14 +331,54 @@ namespace LabQueue
             try { instance.Launch(r); return instance; }
             catch { instance.Dispose(); throw; }
         }
-        void Launch(Record r)
+        [StructLayout(LayoutKind.Sequential)]
+        struct SessionEntry {public int id;public IntPtr name;public int state;}
+        [DllImport("wtsapi32.dll",SetLastError=true)]
+        static extern bool WTSEnumerateSessions(IntPtr server,int reserved,int version,out IntPtr items,out int count);
+        [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr items);
+        static int LoginSession(string sid,int preferred)
+        {
+            // A user logging back in can receive a new session number. Never
+            // trust the session ID alone, including one reused after a reboot.
+            IntPtr items;int count;
+            if(Common.Demo)return preferred;
+            if(!WTSEnumerateSessions(IntPtr.Zero,0,1,out items,out count))return -1;
+            int fallback=-1;
+            try{
+                int size=Marshal.SizeOf(typeof(SessionEntry));
+                for(int i=0;i<count;i++){
+                    var row=(SessionEntry)Marshal.PtrToStructure(IntPtr.Add(items,size*i),typeof(SessionEntry));
+                    IntPtr token;
+                    if(row.id<=0 || !WTSQueryUserToken(row.id,out token))continue;
+                    try{
+                        using(var u=new WindowsIdentity(token)){
+                            if(u.User==null || u.User.Value!=sid)continue;
+                            if(row.id==preferred)return row.id;
+                            if(fallback<0 || row.state==0)fallback=row.id;
+                        }
+                    }finally{Native.CloseHandle(token);}
+                }
+                return fallback;
+            }finally{WTSFreeMemory(items);}
+        }
+        internal static Experiment StartPush(string sid,int session,string id,string key)
+        {
+            if(!Common.ValidId(id) || !Common.ValidId(key) || Common.Demo)throw new InvalidDataException();
+            var instance=new Experiment();
+            try{
+                instance.Launch(new Record{id=id,sid=sid,session=LoginSession(sid,session),showTerminal=false},key);
+                return instance;
+            }catch{instance.Dispose();throw;}
+        }
+        void Launch(Record r,string pushKey=null)
         {
             IntPtr token=IntPtr.Zero,env=IntPtr.Zero;
             var p=new ProcessInfo();
             try
             {
                 var start=new Startup { size=Marshal.SizeOf(typeof(Startup)) };
-                var args=new StringBuilder(Native.Quote(Common.Exe)+(Common.Demo?" --demo":"")+" worker "+r.id);
+                var args=new StringBuilder(Native.Quote(Common.Exe)+(Common.Demo?" --demo":"")+
+                    (pushKey==null?" worker "+r.id:" push-worker "+r.id+" "+pushKey));
                 if(!Common.Demo)
                 {
                     if(r.session<=0 || !WTSQueryUserToken(r.session,out token))

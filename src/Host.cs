@@ -19,7 +19,7 @@ namespace LabQueue
         readonly object portGate=new object(),logGate=new object();
         readonly HashSet<NamedPipeServerStream> clients=new HashSet<NamedPipeServerStream>();
         NamedPipeServerStream pending;
-        Thread listener,dispatcher,monitor,mailer;
+        Thread listener,dispatcher,monitor,mailer,pusher;
         public Host(ReleaseStore store=null,bool trial=false)
         {
             dir=Common.Demo ? Path.Combine(Common.DemoDir,"preview"):Common.StateDir;
@@ -31,7 +31,7 @@ namespace LabQueue
             try
             {
                 pending=CreatePort();
-                listener=Run(Accept); dispatcher=Run(Dispatch); monitor=Run(MonitorGpu); mailer=Run(DeliverMail);
+                listener=Run(Accept); dispatcher=Run(Dispatch); monitor=Run(MonitorGpu); mailer=Run(DeliverMail);pusher=Run(DeliverPushes);
             }
             catch { queue.Dispose(); throw; }
         }
@@ -90,6 +90,13 @@ namespace LabQueue
             while(!stop.WaitOne(0)){
                 try {stop.WaitOne(queue.DeliverOne(SchoolSmtp.Send)?150:1000);}
                 catch(Exception ex){Error("mail",ex);stop.WaitOne(3000);}
+            }
+        }
+        void DeliverPushes()
+        {
+            while(!stop.WaitOne(300)){
+                try {queue.StartDelivery();}
+                catch(Exception ex){Error("push",new InvalidDataException(ex.GetType().Name));stop.WaitOne(2000);}
             }
         }
         void MonitorGpu()
@@ -194,7 +201,7 @@ namespace LabQueue
             stop.Set();
             lock(portGate) { if(pending!=null) pending.Dispose(); }
             queue.Dispose();
-            listener.Join(1500); dispatcher.Join(1500); monitor.Join(1500); mailer.Join(1500);
+            listener.Join(1500); dispatcher.Join(1500); monitor.Join(1500); mailer.Join(1500);pusher.Join(1500);queue.WaitDeliveries();
             // Let in-flight status replies finish before the host unloads this scheduler.
             // A client that connected without sending a complete request must not hold up the switch.
             lock(portGate){

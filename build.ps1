@@ -97,7 +97,7 @@ foreach($name in @('gpuq.exe',$app,'Microsoft.Web.WebView2.Core.dll','Microsoft.
 [IO.File]::WriteAllText("$PSScriptRoot\dist\sha256.json",($manifest | ConvertTo-Json),$utf8)
 if ($Tests) {
     $unit=Join-Path $cache 'gpuq.exe'
-    Build-QueueExecutable @('/target:exe','/main:LabQueue.Tests',"/out:$unit",'tests\Tests.cs','tests\PersonalQueues.cs','tests\Mail.cs','tests\Updates.cs','bootstrap\Supervisor.cs','/define:UPDATE_TEST')
+    Build-QueueExecutable @('/target:exe','/main:LabQueue.Tests',"/out:$unit",'tests\Tests.cs','tests\PersonalQueues.cs','tests\PushTests.cs','tests\Mail.cs','tests\Updates.cs','bootstrap\Supervisor.cs','/define:UPDATE_TEST')
     $testSource=Join-Path $cache 'NextVersion.cs'
     $next=Join-Path $cache 'next.exe'
     $broken=Join-Path $cache 'broken.exe'

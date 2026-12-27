@@ -54,6 +54,15 @@ namespace LabQueue
   gpuq submit --manual --name 名称 [--minutes 分钟]   排队后自行启动
   gpuq submit-batch 文件.json                按文件中的 tasks 数组顺序一次提交，格式同 gpu_submit_batch
   gpuq queue [--pause|--resume] [--on-failure pause|continue]  查看或设置本人自动补位
+  gpuq agent-targets [--saved] [--search 词] [--limit 1-32] [--cursor 游标]  查本人会话
+  gpuq agent-targets --current | --target UUID   查看环境中的当前会话 ID 或按 UUID 核对
+  gpuq agent-bind UUID [--default|--remove]      收藏、设置默认或移除本人绑定
+  gpuq push-create 文件.json | push-update 文件.json  按 MCP 参数创建或编辑本人推送
+  gpuq push-list [编号] [--offset 位置]         查看推送记录与进度
+  gpuq push-cancel 编号                         取消后续推送，不影响实验
+  gpuq push-retry 编号 消息编号 [--confirm-duplicate]  先核对目标会话再重试
+  gpuq push-preview 编号 消息编号                查看已生成的推送原文
+  gpuq push-test 会话UUID --confirm             向指定会话发送测试消息
   gpuq move-to 编号 位置                     调整个人队列顺序（从 1 开始，含冻结任务）
   gpuq claim --pid 进程号 --name 名称          认领本人 GPU 进程（C、C+G 或 G），繁忙时排队
       认领生效后，最近 60 秒单核 CPU、GPU 和读写均值同时低于 5%、5%、100 KB/s 时自动释放名额，不关闭程序。
@@ -77,6 +86,7 @@ namespace LabQueue
   gpuq probe [--seconds 60] [--threshold 10] [--csv 文件.csv]   独立只读 GPU 采样，可导出整卡数据
   gpuq --demo serve                          启动个人体验调度器，禁用 CUDA
 选项  --cwd 目录   --minutes 运行分钟数   --env 变量名[=值]（可重复）
+      --push 文件.json  提交时设置 Codex 结果推送，可能唤醒会话并消耗模型额度
       --no-terminal  自动执行时不打开输出窗口，仍保存日志
       --notify-ready 轮到时发邮件   --notify-finish 默认提醒成功、失败和超时
       --finish-events succeeded,failed,timed_out,cancelled 自选结束事件，逗号分隔
@@ -124,12 +134,25 @@ namespace LabQueue
                 a.observedSeconds<60?"  空闲检测采样 "+a.observedSeconds+"/60 秒":
                 String.Format("  最近 60 秒均值  单核 CPU {0}%  GPU {1}%  读写 {2} KB/s",a.cpuPercent,a.gpuPercent,a.ioKBps));
         }
+        static void PrintPush(PushView group)
+        {
+            Console.WriteLine("{0}  {1}  {2}/{3}  {4}  v{5}",group.id,group.push.title,group.members.Count(m=>m.result!=null),
+                group.members.Count,group.paused?"已暂停":group.outcome??"等待实验",group.revision);
+            foreach(var e in group.events)Console.WriteLine("  {0}  {1}  {2}  {3}",e.id,e.kind,e.state,e.detail);
+        }
         static int Print(Reply r)
         {
             if(json) Console.WriteLine(Common.Json(r));
             else
             {
                 if(!String.IsNullOrEmpty(r.message)) Console.WriteLine(r.message);
+                if(r.currentThreadId!=null)Console.WriteLine(r.currentThreadId);
+                if(r.targets!=null)foreach(var t in r.targets)
+                    Console.WriteLine("{0}  {1}{2}  {3}",t.id,t.isDefault?"[默认] ":t.favorite?"[收藏] ":"",t.title,t.cwd);
+                if(r.cursor!=null)Console.WriteLine("下一页 --cursor "+r.cursor);
+                if(r.pushView!=null)PrintPush(r.pushView);
+                if(r.pushes!=null)foreach(var p in r.pushes)PrintPush(p);
+                if(r.nextOffset.HasValue)Console.WriteLine("下一页 --offset "+r.nextOffset);
                 if(r.mode=="demo") Console.WriteLine("[个人体验队列 · CUDA 已禁用]");
                 if(r.block!=null) Console.WriteLine(r.block);
                 if(r.update!=null && r.tasks==null){
@@ -257,6 +280,7 @@ namespace LabQueue
                 string op=a.Count==0?"ui":a[0].ToLowerInvariant();
                 if(a.Count>0) a.RemoveAt(0);
                 if(op=="__host")return Host.Managed();
+                if(op=="push-worker" && a.Count==2)return CodexDelivery.Run(a[0],a[1]);
                 if(op=="worker" && a.Count==1) return Worker.Run(a[0]);
                 if(op=="terminal" && a.Count==1) return OutputConsole.Run(a[0]);
                 if(op=="ui")
@@ -293,11 +317,44 @@ namespace LabQueue
                             Console.WriteLine("个人体验调度器运行中。CUDA 已禁用。按 Ctrl+C 停止。");
                             exit.WaitOne();return 0;
                         }
+                    case "agent-targets":
+                        if(a.Remove("--current")){
+                            Empty(a);
+                            return Print(new Reply{currentThreadId=AgentTargets.CurrentId()});
+                        }
+                        string search=Pop(a,"--search"),cursor=Pop(a,"--cursor"),exact=Pop(a,"--target");
+                        int pageSize=Number(a,"--limit",-1,32);
+                        bool saved=a.Remove("--saved");Empty(a);
+                        if(pageSize==0 || (exact!=null && (search!=null || cursor!=null || pageSize>0)))
+                            throw new Problem("invalid","每页 1 至 32 项。按 UUID 查询时请移除搜索和翻页参数。");
+                        return Print(AgentTargets.List(search,cursor,exact,saved,Math.Max(0,pageSize)));
+                    case "agent-bind":
+                        bool unset=a.Remove("--remove"),primary=a.Remove("--default");
+                        if(a.Count!=1 || (unset && primary))throw new Problem("invalid","请指定会话 UUID 和一种绑定操作。");
+                        return Print(AgentTargets.Bookmark(a[0],!unset,primary));
+                    case "push-create":case "push-update":
+                        if(a.Count!=1)throw new Problem("invalid","请指定推送 JSON 文件。");
+                        var settings=Common.Parse<Dictionary<string,object>>(File.ReadAllText(a[0],Common.Utf8));
+                        if(settings==null)throw new Problem("invalid","推送内容不能为空。");
+                        return Print(McpTools.PushOperation("gpu_"+op.Replace('-','_'),settings));
+                    case "push-list":
+                        int offset=Number(a,"--offset",0,1000000);
+                        if(a.Count>1)throw new Problem("invalid","请指定一个推送编号。");
+                        return Print(Wire.Call(new Request{op=op,id=a.FirstOrDefault(),offset=offset}));
+                    case "push-cancel":case "push-preview":case "push-retry":
+                        bool duplicate=op=="push-retry" && a.Remove("--confirm-duplicate");
+                        if(a.Count!=(op=="push-cancel"?1:2) || a.Any(id=>!Common.ValidId(id)))throw new Problem("invalid","请检查推送编号和消息编号。");
+                        return Print(Wire.Call(new Request{op=op,id=a[0],ticketId=a.ElementAtOrDefault(1),confirmDuplicate=duplicate}));
+                    case "push-test":
+                        if(!a.Remove("--confirm") || a.Count!=1)throw new Problem("invalid","请使用 --confirm 确认向指定会话发送一条测试消息。");
+                        return Print(Wire.Call(new Request{op=op,target=a[0]}));
                     case "claim":
                         int pid=Number(a,"--pid",0,Int32.MaxValue);
                         string job=Pop(a,"--job"),title=Pop(a,"--name"),stamp=Pop(a,"--instance");
                         int minutes=Number(a,"--minutes",0,525600);
                         var claimMail=Notifications(a);
+                        var claimPush=McpTools.ReadPush(Pop(a,"--push"));
+                        if(job!=null && claimPush!=null)throw new Problem("invalid","绑定已有任务请通过 push-create 单独配置推送。");
                         if(job!=null && claimMail!=null)throw new Problem("invalid","绑定已有任务时沿用原邮件提醒。");
                         Empty(a);
                         if(pid<1 || (job!=null && (!Common.ValidId(job) || title!=null || minutes!=0)) ||
@@ -311,7 +368,7 @@ namespace LabQueue
                             if(candidate==null) throw new Problem("not_candidate","未发现本人可认领的 GPU 进程，单进程须采满 60 秒且 GPU 均值达标，请核对 status 中的 candidates。");
                             stamp=candidate.instance;
                         }
-                        return Print(Wire.Call(new Request{op="adopt",id=job,pid=pid,instance=stamp,name=title,minutes=minutes,notify=claimMail}));
+                        return Print(Wire.Call(new Request{op="adopt",id=job,pid=pid,instance=stamp,name=title,minutes=minutes,notify=claimMail,push=claimPush}));
                     case "command":case "edit":
                         int rev=op=="edit"?Number(a,"--revision",-1,Int32.MaxValue):-1;
                         if(a.Count!=1 || !Common.ValidId(a[0])) throw new Problem("bad_id","请指定有效任务编号。");
@@ -337,18 +394,19 @@ namespace LabQueue
                         string name=Pop(a,"--name"); string cwd=Pop(a,"--cwd");
                         int mins=Number(a,"--minutes",0,525600);
                         var notify=Notifications(a);
+                        var push=McpTools.ReadPush(Pop(a,"--push"));
                         if(op=="submit" && a.Remove("--manual"))
                         {
                             Empty(a);
                             if(split>=0 || cwd!=null) throw new Problem("invalid","自行启动不接受命令或工作目录。");
-                            return Print(Wire.Call(new Request{op="submit",kind="manual",name=name,minutes=mins,notify=notify}));
+                            return Print(Wire.Call(new Request{op="submit",kind="manual",name=name,minutes=mins,notify=notify,push=push}));
                         }
                         int limit=op=="run"?Number(a,"--timeout",0,31536000):0;
                         bool showTerminal=!a.Remove("--no-terminal");
                         var extras=new List<string>();
                         while(a.Contains("--env")) extras.Add(Pop(a,"--env"));
                         Empty(a);
-                        var r=Submitter.Submit(name,cwd,command,mins,extras,notify,showTerminal);
+                        var r=Submitter.Submit(name,cwd,command,mins,extras,notify,showTerminal,null,push);
                         if(!r.ok || op=="submit") return Print(r);
                         if(!json) PrintTask(r.task);
                         return Wait(r.task.id,limit);

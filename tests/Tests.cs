@@ -943,7 +943,7 @@ namespace LabQueue
             Directory.CreateDirectory(temp);
             try
             {
-                SharedPipeAccess();Fairness(temp);PersonalQueueTests(temp); Metrics(temp); Arguments(); CommandHistoryTests(temp); Adjust(temp); PauseTests(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
+                SharedPipeAccess();Fairness(temp);PersonalQueueTests(temp); PushTests(temp); Metrics(temp); Arguments(); CommandHistoryTests(temp); Adjust(temp); PauseTests(temp); IdleMeans(); Recognition(temp); UsageTests(temp); MailTests(temp); ProcessTree();
                 UpdateTests(temp);
                 Console.WriteLine("{0} checks passed.",checks);return 0;
             }

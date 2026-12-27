@@ -57,7 +57,7 @@ export function JobTime({job:j}:{job:Job}){
   }
   return <>{active(j)&&j.status!=='running'?'—':elapsed(j.startedAt,j.endedAt,now)}</>
 }
-export function Jobs({state:s,history=false,act,openGuide,openBatch,connected}:{state:Snapshot;history?:boolean;act:Action;openGuide:()=>void;openBatch:()=>void;connected:boolean}){
+export function Jobs({state:s,history=false,act,openGuide,openBatch,openPush,connected}:{state:Snapshot;history?:boolean;act:Action;openGuide:()=>void;openBatch:()=>void;openPush:()=>void;connected:boolean}){
   const [index,setIndex]=useState(0)
   const [filter,change]=useState('')
   const [mine,setMine]=useState(false)
@@ -125,7 +125,7 @@ export function Jobs({state:s,history=false,act,openGuide,openBatch,connected}:{
     })}</tbody></table>:<Empty title={filter?'没有匹配的实验':mine?'暂无我的实验':history?'还没有历史记录':'当前队列为空'} history={history}>
       <p>{filter?'试试其他名称、用户或编号。':history?'已结束的任务会保留在这里。':'点击右上角的「提交实验」开始排队。'}</p>
     </Empty>}
-    <div className="table-note">{history?<History/>:<ListOrdered/>}{history?'保留最近 150 条结束记录。点击实验名称查看详情。':'每人最多占一个公共排位或 GPU 名额，其他人的个人队列不会占用你的排位。'}</div>
+    <div className="table-note">{history?<History/>:<ListOrdered/>}{history?'保留最近 150 条结束记录。点击实验名称查看详情。':'每人最多占一个公共排位或 GPU 名额，其他人的个人队列不会占用你的排位。'}{s.pushCounts&&<button className="link push" disabled={!connected} data-action="push-group" onClick={openPush}><Bot/>创建推送组</button>}</div>
   </section>
     {!history&&s.personalQueue&&<PersonalQueue info={s.personalQueue} rows={personal} act={act} connected={connected}
       menuId={menu?.id} openMenu={(j,b)=>open({id:j.id,x:b.right,y:b.bottom+5})}/>}

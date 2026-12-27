@@ -45,11 +45,11 @@ namespace LabQueue
                    n.StartsWith("CONDA_") || n.StartsWith("CUDA_PATH") || n=="CUDA_HOME" ||
                    n=="OMP_NUM_THREADS" || n=="MKL_NUM_THREADS";
         }
-        public static Reply Submit(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify=null,bool showTerminal=true,string originalLine=null)
+        public static Reply Submit(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify=null,bool showTerminal=true,string originalLine=null,PushSpec push=null)
         {
             var job=Prepare(name,cwd,cmd,minutes,extra,notify,showTerminal);
             var reply=Wire.Call(new Request{op="submit",kind=job.kind,name=job.name,payload=job.payload,
-                showTerminal=job.showTerminal,minutes=job.minutes,notify=job.notify});
+                showTerminal=job.showTerminal,minutes=job.minutes,notify=job.notify,push=push});
             return Remember(reply,cmd,originalLine);
         }
         internal static Submission Prepare(string name,string cwd,string[] cmd,int minutes,List<string> extra,MailSelection notify,bool showTerminal)
@@ -75,9 +75,9 @@ namespace LabQueue
             CheckLength(spec);
             return new Submission{kind="command",name=name.Trim(),payload=Common.Seal(spec),showTerminal=showTerminal,minutes=minutes,notify=notify};
         }
-        internal static Reply Batch(List<Submission> jobs,List<string> lines)
+        internal static Reply Batch(List<Submission> jobs,List<string> lines,PushSpec push=null)
         {
-            var request=new Request{op="submit-batch",items=jobs.ToArray()};
+            var request=new Request{op="submit-batch",items=jobs.ToArray(),push=push};
             if(Common.Utf8.GetByteCount(Common.Json(request))>Common.MaxBytes)
                 return Reply.Fail("too_large","整批未提交。加密后的批次超过 1 MiB，请拆成较小的批次。");
             var reply=Wire.Call(request);
